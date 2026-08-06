@@ -17,10 +17,8 @@ os.environ.setdefault("DB_USER", "test")
 os.environ.setdefault("DB_PASSWORD", "test")
 os.environ.setdefault("READ_API_TOKEN", "read-token")
 os.environ.setdefault("JDY_CREATE_SECRET", "create-secret")
-os.environ.setdefault("JDY_MAINTAIN_SECRET", "maintain-secret")
-os.environ.setdefault(
-    "JDY_DEACTIVATE_SECRET", "deactivate-secret"
-)
+os.environ.setdefault("JDY_RENAME_SECRET", "rename-secret")
+os.environ.setdefault("JDY_STATUS_SECRET", "status-secret")
 
 import app as product_app  # noqa: E402
 
@@ -36,10 +34,10 @@ def create_mapping():
     }
 
 
-def maintain_mapping():
+def rename_mapping():
     return {
         "subform": "_widget_items",
-        "main": {"operation": "_widget_operation"},
+        "main": {},
         "row": {
             "product_no": "_widget_no",
             "current_product_name": "_widget_current_name",
@@ -50,16 +48,18 @@ def maintain_mapping():
     }
 
 
-def deactivate_mapping():
+def status_mapping():
     return {
         "subform": "_widget_items",
-        "main": {},
+        "main": {
+            "operation": "_widget_operation",
+            "operation_reason": "_widget_reason",
+        },
         "row": {
             "product_no": "_widget_no",
             "product_name": "_widget_name",
             "original_updated_at": "_widget_updated_at",
             "original_version": "_widget_version",
-            "deactivation_reason": "_widget_reason",
         },
     }
 
@@ -106,10 +106,9 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual(batch["rows"][0]["product_no"], "0001")
         self.assertEqual(batch["rows"][0]["product_name"], "商品一")
 
-    def test_parse_maintain_rename_batch(self):
+    def test_parse_rename_batch_without_parent_operation(self):
         data = {
             "_id": "request-2",
-            "_widget_operation": "修改商品名称",
             "_widget_items": [
                 {
                     "_widget_no": "P001",
@@ -121,29 +120,70 @@ class ProductApiTests(unittest.TestCase):
             ],
         }
         batch = product_app.parse_batch_payload(
-            data, "maintain", maintain_mapping()
+            data, "rename", rename_mapping()
         )
         self.assertEqual(batch["operation"], "rename")
         self.assertEqual(
             batch["rows"][0]["original_version"], 3
         )
 
-    def test_parse_deactivate_requires_reason(self):
+    def test_parse_status_requires_parent_operation_reason(self):
         data = {
             "_id": "request-3",
+            "_widget_operation": "停用商品",
+            "_widget_reason": "",
             "_widget_items": [
                 {
                     "_widget_no": "P001",
                     "_widget_version": 1,
-                    "_widget_reason": "",
                 }
             ],
         }
         with self.assertRaises(product_app.BatchBusinessError) as ctx:
             product_app.parse_batch_payload(
-                data, "deactivate", deactivate_mapping()
+                data, "status", status_mapping()
             )
-        self.assertIn("停用原因不能为空", ctx.exception.errors[0])
+        self.assertIn("操作原因不能为空", ctx.exception.errors[0])
+
+    def test_parse_status_reactivate_reads_parent_reason(self):
+        data = {
+            "_id": "request-3b",
+            "_widget_operation": "恢复启用商品",
+            "_widget_reason": "重新销售",
+            "_widget_items": [
+                {
+                    "_widget_no": "P001",
+                    "_widget_version": 1,
+                }
+            ],
+        }
+        batch = product_app.parse_batch_payload(
+            data, "status", status_mapping()
+        )
+        self.assertEqual(batch["operation"], "reactivate")
+        self.assertEqual(
+            batch["operation_reason"], "重新销售"
+        )
+
+    def test_parse_status_rejects_unknown_operation(self):
+        data = {
+            "_id": "request-3c",
+            "_widget_operation": "修改商品名称",
+            "_widget_items": [
+                {
+                    "_widget_no": "P001",
+                    "_widget_version": 1,
+                }
+            ],
+        }
+        with self.assertRaises(product_app.BatchBusinessError) as ctx:
+            product_app.parse_batch_payload(
+                data, "status", status_mapping()
+            )
+        self.assertIn(
+            "停用商品或恢复启用商品",
+            ctx.exception.errors[0],
+        )
 
     def test_batch_rejects_more_than_200_rows(self):
         data = {
@@ -196,7 +236,7 @@ class ProductApiTests(unittest.TestCase):
 
     def test_database_validation_rename_checks_version_and_name(self):
         batch = {
-            "action": "maintain",
+            "action": "rename",
             "operation": "rename",
             "rows": [
                 {
@@ -234,7 +274,7 @@ class ProductApiTests(unittest.TestCase):
 
     def test_database_validation_status_rules(self):
         reactivate = {
-            "action": "maintain",
+            "action": "status",
             "operation": "reactivate",
             "rows": [
                 {
@@ -245,7 +285,7 @@ class ProductApiTests(unittest.TestCase):
             ],
         }
         deactivate = {
-            "action": "deactivate",
+            "action": "status",
             "operation": "deactivate",
             "rows": [
                 {
@@ -412,6 +452,14 @@ class ProductApiTests(unittest.TestCase):
             "_widget_error"
         ]["value"]
         self.assertIn("本批次共200行", error_value)
+        synced_at = request_json["data"][
+            "_widget_time"
+        ]["value"]
+        self.assertRegex(
+            synced_at,
+            r"^\d{4}-\d{2}-\d{2}T"
+            r"\d{2}:\d{2}:\d{2}\.\d{3}Z$",
+        )
         self.assertEqual(
             post.call_args.kwargs["headers"]["Authorization"],
             "Bearer api-key",
@@ -491,47 +539,69 @@ class ProductApiTests(unittest.TestCase):
             response.get_json()["business_success"]
         )
 
-    def test_maintain_and_deactivate_routes_dispatch(self):
+    def test_rename_and_status_routes_dispatch(self):
         cases = [
             {
                 "path": (
                     "/v1/webhooks/jdy/products/"
-                    "batch-maintain"
+                    "batch-rename"
                 ),
-                "secret": "maintain-secret",
-                "mapping_env": "JDY_MAINTAIN_FORM_MAP",
-                "mapping": maintain_mapping(),
+                "secret": "rename-secret",
+                "mapping_env": "JDY_RENAME_FORM_MAP",
+                "mapping": rename_mapping(),
                 "data": {
-                    "_id": "maintain-request",
-                    "_widget_operation": "恢复启用商品",
+                    "_id": "rename-request",
                     "_widget_items": [
                         {
                             "_widget_no": "P001",
+                            "_widget_new_name": "新名称",
                             "_widget_version": 2,
                         }
                     ],
                 },
-                "operation": "reactivate",
+                "operation": "rename",
             },
             {
                 "path": (
                     "/v1/webhooks/jdy/products/"
-                    "batch-deactivate"
+                    "batch-status"
                 ),
-                "secret": "deactivate-secret",
-                "mapping_env": "JDY_DEACTIVATE_FORM_MAP",
-                "mapping": deactivate_mapping(),
+                "secret": "status-secret",
+                "mapping_env": "JDY_STATUS_FORM_MAP",
+                "mapping": status_mapping(),
                 "data": {
-                    "_id": "deactivate-request",
+                    "_id": "status-request",
+                    "_widget_operation": "停用商品",
+                    "_widget_reason": "停售",
                     "_widget_items": [
                         {
                             "_widget_no": "P002",
                             "_widget_version": 4,
-                            "_widget_reason": "停售",
                         }
                     ],
                 },
                 "operation": "deactivate",
+            },
+            {
+                "path": (
+                    "/v1/webhooks/jdy/products/"
+                    "batch-status"
+                ),
+                "secret": "status-secret",
+                "mapping_env": "JDY_STATUS_FORM_MAP",
+                "mapping": status_mapping(),
+                "data": {
+                    "_id": "reactivate-request",
+                    "_widget_operation": "恢复启用商品",
+                    "_widget_reason": "重新销售",
+                    "_widget_items": [
+                        {
+                            "_widget_no": "P003",
+                            "_widget_version": 5,
+                        }
+                    ],
+                },
+                "operation": "reactivate",
             },
         ]
         for case in cases:

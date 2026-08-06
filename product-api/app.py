@@ -4,9 +4,8 @@ import json
 import logging
 import os
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import requests
 from flask import Flask, jsonify, request
@@ -27,10 +26,12 @@ PRODUCT_NAME_MAX_LENGTH = 255
 REASON_MAX_LENGTH = 512
 
 OPERATION_ALIASES = {
-    "rename": "rename",
-    "修改商品名称": "rename",
-    "修改名称": "rename",
+    "deactivate": "deactivate",
+    "停用商品": "deactivate",
+    "停用": "deactivate",
     "reactivate": "reactivate",
+    "启用商品": "reactivate",
+    "启用": "reactivate",
     "恢复启用商品": "reactivate",
     "恢复启用": "reactivate",
 }
@@ -44,9 +45,9 @@ DEFAULT_FORM_MAPPINGS = {
             "product_name": "product_name",
         },
     },
-    "maintain": {
+    "rename": {
         "subform": "items",
-        "main": {"operation": "operation"},
+        "main": {},
         "row": {
             "product_no": "product_no",
             "current_product_name": "current_product_name",
@@ -55,15 +56,17 @@ DEFAULT_FORM_MAPPINGS = {
             "original_version": "original_version",
         },
     },
-    "deactivate": {
+    "status": {
         "subform": "items",
-        "main": {},
+        "main": {
+            "operation": "operation",
+            "operation_reason": "operation_reason",
+        },
         "row": {
             "product_no": "product_no",
             "product_name": "product_name",
             "original_updated_at": "original_updated_at",
             "original_version": "original_version",
-            "deactivation_reason": "deactivation_reason",
         },
     },
 }
@@ -352,27 +355,17 @@ def validate_batch_rows(action, operation, rows):
                     PRODUCT_NAME_MAX_LENGTH,
                     True,
                 )
-            elif action == "maintain":
+            elif action in ("rename", "status"):
                 row["original_version"] = normalize_version(
                     row.get("original_version")
                 )
-                if operation == "rename":
+                if action == "rename":
                     row["new_product_name"] = normalize_text(
                         row.get("new_product_name"),
                         "修改后Product Name",
                         PRODUCT_NAME_MAX_LENGTH,
                         True,
                     )
-            elif action == "deactivate":
-                row["original_version"] = normalize_version(
-                    row.get("original_version")
-                )
-                row["deactivation_reason"] = normalize_text(
-                    row.get("deactivation_reason"),
-                    "停用原因",
-                    REASON_MAX_LENGTH,
-                    True,
-                )
         except ValueError as exc:
             errors.append(f"{prefix}：{exc}")
     return errors
@@ -387,7 +380,8 @@ def parse_batch_payload(data, action, mapping):
     source_data_id = str(source_data_id or "")[:64]
 
     operation = action
-    if action == "maintain":
+    operation_reason = ""
+    if action == "status":
         raw_operation = mapped_value(
             data, mapping["main"], "operation"
         )
@@ -396,8 +390,21 @@ def parse_batch_payload(data, action, mapping):
         )
         if operation is None:
             raise BatchBusinessError(
-                ["操作类型必须是修改商品名称或恢复启用商品"]
+                ["操作类型必须是停用商品或恢复启用商品"]
             )
+        try:
+            operation_reason = normalize_text(
+                mapped_value(
+                    data,
+                    mapping["main"],
+                    "operation_reason",
+                ),
+                "操作原因",
+                REASON_MAX_LENGTH,
+                True,
+            )
+        except ValueError as exc:
+            raise BatchBusinessError([str(exc)]) from exc
 
     raw_rows = mapped_value(
         data, {"items": mapping["subform"]}, "items"
@@ -432,6 +439,7 @@ def parse_batch_payload(data, action, mapping):
         "source_data_id": source_data_id,
         "action": action,
         "operation": operation,
+        "operation_reason": operation_reason,
         "rows": rows,
     }
 
@@ -544,19 +552,20 @@ def validate_database_state(batch, current_products):
                 f"{prefix}：商品已被其他人修改，请重新查询"
             )
             continue
-        if action == "maintain" and operation == "rename":
+        if action == "rename":
             if current["product_name"] == row["new_product_name"]:
                 errors.append(
                     f"{prefix}：修改后名称与当前名称相同"
                 )
         elif (
-            action == "maintain"
+            action == "status"
             and operation == "reactivate"
             and current["product_status"] != "inactive"
         ):
             errors.append(f"{prefix}：商品当前不是停用状态")
         elif (
-            action == "deactivate"
+            action == "status"
+            and operation == "deactivate"
             and current["product_status"] != "active"
         ):
             errors.append(f"{prefix}：商品已经停用")
@@ -615,7 +624,7 @@ def mutate_product_rows(
             SET
                 product_name = :product_name,
                 version = version + 1,
-                source_form = 'maintain_form',
+                source_form = 'rename_form',
                 source_data_id = :source_data_id,
                 last_deliver_id = :deliver_id,
                 updated_by = :operator,
@@ -630,7 +639,7 @@ def mutate_product_rows(
             SET
                 product_status = 'active',
                 version = version + 1,
-                source_form = 'maintain_form',
+                source_form = 'status_form',
                 source_data_id = :source_data_id,
                 last_deliver_id = :deliver_id,
                 updated_by = :operator,
@@ -645,7 +654,7 @@ def mutate_product_rows(
             SET
                 product_status = 'inactive',
                 version = version + 1,
-                source_form = 'deactivate_form',
+                source_form = 'status_form',
                 source_data_id = :source_data_id,
                 last_deliver_id = :deliver_id,
                 updated_by = :operator,
@@ -926,9 +935,9 @@ def update_jdy_sync_result(
             total_count if total_count is not None else count,
             errors,
         ),
-        "synced_at": datetime.now(
-            ZoneInfo("Asia/Shanghai")
-        ).strftime("%Y-%m-%d %H:%M:%S"),
+        "synced_at": datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z"),
         "deliver_id": deliver_id,
     }
     data = {
@@ -1194,23 +1203,23 @@ def create_products_from_jdy():
     )
 
 
-@app.post("/v1/webhooks/jdy/products/batch-maintain")
-def maintain_products_from_jdy():
+@app.post("/v1/webhooks/jdy/products/batch-rename")
+def rename_products_from_jdy():
     return handle_batch_webhook(
-        "maintain",
-        "maintain",
-        "JDY_MAINTAIN_SECRET",
-        "JDY_MAINTAIN_FORM_MAP",
+        "rename",
+        "rename",
+        "JDY_RENAME_SECRET",
+        "JDY_RENAME_FORM_MAP",
     )
 
 
-@app.post("/v1/webhooks/jdy/products/batch-deactivate")
-def deactivate_products_from_jdy():
+@app.post("/v1/webhooks/jdy/products/batch-status")
+def update_product_status_from_jdy():
     return handle_batch_webhook(
-        "deactivate",
-        "deactivate",
-        "JDY_DEACTIVATE_SECRET",
-        "JDY_DEACTIVATE_FORM_MAP",
+        "status",
+        "status",
+        "JDY_STATUS_SECRET",
+        "JDY_STATUS_FORM_MAP",
     )
 
 

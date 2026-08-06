@@ -10,23 +10,39 @@
 | 销售合同查询 | `POST /v1/products/lookup` | 仅启用商品 |
 | 维护表查询 | `POST /v1/products/maintenance-lookup` | 启用和停用商品 |
 | 批量新增 | `POST /v1/webhooks/jdy/products/batch-create` | 1～200 行 |
-| 批量修改/恢复 | `POST /v1/webhooks/jdy/products/batch-maintain` | 1～200 行 |
-| 批量停用 | `POST /v1/webhooks/jdy/products/batch-deactivate` | 1～200 行 |
+| 批量修改名称 | `POST /v1/webhooks/jdy/products/batch-rename` | 1～200 行 |
+| 批量状态维护 | `POST /v1/webhooks/jdy/products/batch-status` | 1～200 行 |
 
 查询接口使用 Bearer Token。Webhook 分别验证简道云签名和
 `X-JDY-DeliverId`，相同投递 ID 不会重复写库。
 
 ## 2. 三张简道云表单
 
-### 批量新增商品
+### 共同主表字段
 
-主表增加以下同步结果字段：
+三张申请表的主表统一增加：
 
-- 同步状态：单行文本；
+- 流水号：简道云流水号控件、自动生成、不可编辑；
+- 同步状态：下拉选择；
 - 成功数量：数字；
 - 失败详情：多行文本；
-- 同步时间：单行文本；
+- 同步时间：日期时间（类型选择“年-月-日 时:分:秒”）；
 - Webhook 投递 ID：单行文本。
+
+流水号推荐分别使用以下前缀：
+
+| 申请表 | 流水号格式 | 示例 |
+|---|---|---|
+| 批量新增商品 | `SPXZ-yyyyMMdd-流水号` | `SPXZ-20260728-0001` |
+| 批量修改商品名称 | `SPXG-yyyyMMdd-流水号` | `SPXG-20260728-0001` |
+| 批量维护商品状态 | `SPZT-yyyyMMdd-流水号` | `SPZT-20260728-0001` |
+
+其中 `SP` 表示“商品”，`XZ/XG/ZT` 分别表示新增、修改和状态。流水号
+供用户查询、沟通和审计，不参与 Product No 唯一约束，也不能替代
+`X-JDY-DeliverId` 的接口幂等控制。当前 FC 不读取流水号，因此不需要
+将流水号加入 `JDY_*_FORM_MAP`。
+
+### 批量新增商品
 
 子表单字段：
 
@@ -34,46 +50,46 @@
 - Product Name：必填、可编辑；
 - 查询提示：只读，可选。
 
-### 批量修改商品
-
-主表除上述同步结果字段外，再增加“操作类型”单选字段，选项值必须
-使用：
-
-- `修改商品名称`；
-- `恢复启用商品`。
-
-一张申请只能执行一种操作。单条修改就是子表单只填一行。
+### 批量修改商品名称
 
 子表单字段：
 
 - Product No：必填、可编辑；
 - 当前 Product Name：查询回填、只读；
 - 修改后 Product Name：修改名称时必填；
-- 原更新时间：查询回填、只读；
+- 查询时更新时间：查询回填、只读；
 - 原版本号：查询回填、隐藏；
 - 当前状态：查询回填、只读；
 - 查询提示：只读。
 
-“恢复启用商品”只处理停用商品，不修改商品名称。
+修改名称允许处理启用和停用商品，但不会改变商品状态。单条修改就是
+子表单只填一行。
 
-### 批量停用商品
+### 批量维护商品状态
+
+主表除共同字段外，再增加：
+
+- 操作类型：单选字段，选项为 `停用商品`、`恢复启用商品`；
+- 操作原因：单行文本、必填。
+
+一张申请只能选择一种操作，不能在同一批次混合停用和恢复。
 
 子表单字段：
 
 - Product No：必填、可编辑；
 - Product Name：查询回填、只读；
-- 原更新时间：查询回填、只读；
+- 查询时更新时间：查询回填、只读；
 - 原版本号：查询回填、隐藏；
 - 当前状态：查询回填、只读；
-- 停用原因：必填；
 - 查询提示：只读。
 
-停用是软删除：只把 `product_status` 改为 `inactive`，Product No
-仍然占用，数据库记录不会被删除。
+选择“停用商品”时，只允许处理启用商品；停用采用软删除，只把
+`product_status` 改为 `inactive`。选择“恢复启用商品”时，只允许处理
+停用商品，并把状态改回 `active`。两种操作都不会修改 Product Name。
 
 ## 3. 前端查询事件
 
-修改表和停用表中，Product No 发生变化时：
+修改名称表和状态维护表中，Product No 发生变化时：
 
 1. 先清空当前行以前回填的名称、时间、版本、状态和提示；
 2. 调用 `/v1/products/maintenance-lookup`；
@@ -116,15 +132,15 @@ Content-Type: application/json
 
 ```text
 https://你的FC域名/v1/webhooks/jdy/products/batch-create
-https://你的FC域名/v1/webhooks/jdy/products/batch-maintain
-https://你的FC域名/v1/webhooks/jdy/products/batch-deactivate
+https://你的FC域名/v1/webhooks/jdy/products/batch-rename
+https://你的FC域名/v1/webhooks/jdy/products/batch-status
 ```
 
 三个推送分别生成 Secret，并写入：
 
 - `JDY_CREATE_SECRET`；
-- `JDY_MAINTAIN_SECRET`；
-- `JDY_DEACTIVATE_SECRET`。
+- `JDY_RENAME_SECRET`；
+- `JDY_STATUS_SECRET`。
 
 不要使用“数据修改时推送”。FC 回写同步结果时设置了
 `is_start_trigger: false`，避免形成重复触发。
@@ -135,8 +151,8 @@ https://你的FC域名/v1/webhooks/jdy/products/batch-deactivate
 配置以下变量：
 
 - `JDY_CREATE_FORM_MAP`；
-- `JDY_MAINTAIN_FORM_MAP`；
-- `JDY_DEACTIVATE_FORM_MAP`。
+- `JDY_RENAME_FORM_MAP`；
+- `JDY_STATUS_FORM_MAP`。
 
 每个映射包含：
 
@@ -144,7 +160,8 @@ https://你的FC域名/v1/webhooks/jdy/products/batch-deactivate
 {
   "subform": "_widget_child_table",
   "main": {
-    "operation": "_widget_operation"
+    "operation": "_widget_operation",
+    "operation_reason": "_widget_operation_reason"
   },
   "row": {
     "product_no": "_widget_product_no",
@@ -153,7 +170,29 @@ https://你的FC域名/v1/webhooks/jdy/products/batch-deactivate
 }
 ```
 
-新增表和停用表的 `main` 为 `{}`。完整格式见 `.env.example`。
+新增表和修改名称表的 `main` 为 `{}`；状态维护表的 `main` 映射
+`operation` 和 `operation_reason`。操作原因属于整张申请单，不在子表
+每一行重复保存。完整格式见 `.env.example`。
+
+当前三张表的实际 FORM_MAP：
+
+```json
+{
+  "JDY_CREATE_FORM_MAP": "{\"subform\":\"_widget_1785120408336\",\"main\":{},\"row\":{\"product_no\":\"_widget_1785120408338\",\"product_name\":\"_widget_1785293530821\"}}",
+  "JDY_RENAME_FORM_MAP": "{\"subform\":\"_widget_1785120408336\",\"main\":{},\"row\":{\"product_no\":\"_widget_1785120408338\",\"current_product_name\":\"_widget_1785120408339\",\"new_product_name\":\"_widget_1785224164489\",\"original_updated_at\":\"_widget_1785120408340\",\"original_version\":\"_widget_1785292246466\"}}",
+  "JDY_STATUS_FORM_MAP": "{\"subform\":\"_widget_1785120408336\",\"main\":{\"operation\":\"_widget_1785225083243\",\"operation_reason\":\"_widget_1785315298996\"},\"row\":{\"product_no\":\"_widget_1785120408338\",\"product_name\":\"_widget_1785120408339\",\"original_updated_at\":\"_widget_1785120408340\",\"original_version\":\"_widget_1785233349309\"}}"
+}
+```
+
+当前三张表的实际 RESULT_FIELD_MAP：
+
+```json
+{
+  "JDY_CREATE_RESULT_FIELD_MAP": "{\"sync_status\":\"_widget_1785210705527\",\"success_count\":\"_widget_1785210705533\",\"error_detail\":\"_widget_1785210705537\",\"synced_at\":\"_widget_1785210705535\",\"deliver_id\":\"_widget_1785210705536\"}",
+  "JDY_RENAME_RESULT_FIELD_MAP": "{\"sync_status\":\"_widget_1785210705527\",\"success_count\":\"_widget_1785210705533\",\"error_detail\":\"_widget_1785210705537\",\"synced_at\":\"_widget_1785210705535\",\"deliver_id\":\"_widget_1785210705536\"}",
+  "JDY_STATUS_RESULT_FIELD_MAP": "{\"sync_status\":\"_widget_1785210705527\",\"success_count\":\"_widget_1785210705533\",\"error_detail\":\"_widget_1785210705537\",\"synced_at\":\"_widget_1785210705535\",\"deliver_id\":\"_widget_1785210705536\"}"
+}
+```
 
 三张表还要分别配置 `JDY_*_RESULT_FIELD_MAP`。结果映射只能放主表的
 五个结果字段，不能放子表字段，否则回写时可能改变子表内容。
@@ -165,8 +204,8 @@ https://你的FC域名/v1/webhooks/jdy/products/batch-deactivate
 - `JDY_API_KEY`；
 - `JDY_APP_ID`；
 - `JDY_CREATE_ENTRY_ID`；
-- `JDY_MAINTAIN_ENTRY_ID`；
-- `JDY_DEACTIVATE_ENTRY_ID`。
+- `JDY_RENAME_ENTRY_ID`；
+- `JDY_STATUS_ENTRY_ID`。
 
 数据库业务校验失败时，FC 回写“同步失败”和前 20 条错误，并向
 Webhook 返回 2xx，不反复重试不可自动修复的数据。
@@ -222,20 +261,44 @@ TO 'catalog_writer'@'%';
 8. 上传部署包后，先验证查询，再接入三个 Webhook。
 
 不要把 `.env`、数据库密码、API Key 或 Webhook Secret 打进部署包。
+HTTP 触发器必须选择“无需认证”，因为查询和 Webhook 已分别在
+`app.py` 中完成鉴权。
+
+当前 `product-api.zip` 是源码包。在 FC WebIDE 的 `/code` 目录上传
+`app.py` 和 `requirements.txt` 后执行：
+
+```bash
+pip install -t . -r requirements.txt
+```
+
+然后使用：
+
+```text
+gunicorn -b 0.0.0.0:9000 app:app
+```
 
 ## 9. 验收顺序
 
 依次验证：
 
-1. 查询启用和停用商品；
-2. 单条新增、修改名称、恢复、停用；
-3. 200 行批量操作；
-4. Product No 批内重复和数据库重复；
-5. 任一行失败时整批不写入；
-6. 版本冲突；
-7. 相同 Webhook 投递 ID 重复发送；
-8. 无效签名、过期时间戳和简道云 API 超时；
-9. 三张申请表的同步结果回写。
+1. 带 Bearer Token 调用 `/health`；
+2. 查询启用和停用商品；
+3. 单条新增和重复新增；
+4. 单条修改名称；
+5. 填写主表操作原因后停用商品；
+6. 填写主表操作原因后恢复启用；
+7. Product No 批内重复和数据库重复；
+8. 任一行失败时整批不写入；
+9. 版本冲突；
+10. 相同 Webhook 投递 ID 重复发送；
+11. 依次测试 10、50、200 行；
+12. 三张申请表的同步结果回写。
+
+更完整的逐阶段操作清单见：
+
+```text
+接下来要做的事.md
+```
 
 ## 10. 本地测试与打包
 
