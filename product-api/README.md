@@ -1,5 +1,7 @@
 # 商品档案 FC API
 
+> **正式改造状态（2026-08-10）：** `schema.sql` 已切换到正式 `product_archive` 联合唯一模型，但当前 `app.py` 仍读取旧 `products` 表。除第 7 节的正式数据库说明外，本 README 的接口、表单、环境变量和部署内容描述的是旧测试版；完成 API 改造前，不要把当前 `app.py` 与新版正式结构组合部署。
+
 一个阿里云函数计算 Web 函数，同时承载商品查询及简道云三张申请表的
 批量同步。每张申请单支持 1～200 行，整批成功或整批失败。
 
@@ -216,20 +218,28 @@ Webhook 返回 2xx，不反复重试不可自动修复的数据。
 
 ## 7. 数据库准备
 
-新建数据库时执行：
+企业空库新建正式数据库时执行：
 
 ```text
 schema.sql
 ```
 
-旧商品表升级时，先创建 RDS 手动备份，再执行：
+首次 DMS 导入先把清洗数据写入 `stg_product_archive_import`，再按以下脚本说明调用校验和转正式表过程：
 
 ```text
-migration_001_product_sync.sql
+import_product_archive.sql
 ```
 
-`products.product_no` 是唯一约束；`product_name` 没有唯一约束，可以
-重名。
+正式表为 `product_archive`，内部主键为 `product_id`，唯一键为
+`(brand, product_no)`；相同 Product No、不同品牌允许存在。正式表不保存
+`brand_code`，图片和视频暂时只预留引用字段。
+
+`migration_001_product_sync.sql` 只属于旧测试模型。若必须保留旧 `products`
+数据，先备份并执行 `schema.sql`，人工补齐映射后再参考
+`migration_002_product_archive_production.sql`；该脚本保留旧表，不自动推断品牌。
+
+以下旧账号授权示例只适用于当前尚未改造的 `app.py`，正式账号授权将在 API
+改造阶段同步替换：
 
 推荐分别创建账号：
 
@@ -294,10 +304,10 @@ gunicorn -b 0.0.0.0:9000 app:app
 11. 依次测试 10、50、200 行；
 12. 三张申请表的同步结果回写。
 
-更完整的逐阶段操作清单见：
+正式版完整实施计划见：
 
 ```text
-接下来要做的事.md
+docs/plans/2026-08-10-enterprise-production-deployment.md
 ```
 
 ## 10. 本地测试与打包

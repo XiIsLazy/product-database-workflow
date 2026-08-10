@@ -5,7 +5,7 @@
 1. 从康明斯、小松、卡特商品档案 Excel 提取字段规则，设计完整商品档案数据库；
 2. 使用阿里云函数计算（FC）、RDS MySQL 和简道云，实现商品查询、批量新增、改名及状态维护。
 
-> 当前最重要的架构问题：FC API 使用的 `products` 表以 `product_no` 单列唯一；完整商品档案表使用 `(brand, product_no)` 联合唯一。在导入完整商品数据或改造 API 前，必须先统一这两个模型。
+> 正式模型已经统一为 `product_archive`，使用 `(brand, product_no)` 联合唯一键。数据库脚本已经完成；当前 `app.py` 仍是读取旧 `products` 表的测试版，完成后续 API 改造前不得部署到企业正式 FC。
 
 ## 当前完成情况
 
@@ -15,15 +15,19 @@
 - 已生成 MySQL 8.0 建表脚本 [`商品档案建表_MySQL8.sql`](商品档案建表_MySQL8.sql)：
   - `stg_product_archive_import`：原始导入暂存表，允许先接收脏数据；
   - `product_archive`：清洗后的正式商品档案表；
-  - `product_media`：一对多照片及视频明细表；
+  - `product_category_dictionary`：14 个一二级分类组合；
+  - `product_sync_events`：Webhook 批次幂等和回写状态；
+  - `product_change_logs`：逐商品前后快照审计；
   - 正式表使用 `(brand, product_no)` 联合唯一索引；
-  - 包含非负数、分类条件必填等检查约束。
+  - 图片和视频仅预留引用字段，暂不建立媒体明细表。
+- 已增加 [`product-api/import_product_archive.sql`](product-api/import_product_archive.sql)，用于 DMS 暂存数据校验及事务化转正式表。
+- 已增加 [`product-api/migration_002_product_archive_production.sql`](product-api/migration_002_product_archive_production.sql)，仅供需要保留旧测试数据的环境参考；企业空库不执行该迁移。
 - 已完成一次全量重复检查：共扫描 1,666,327 条记录，发现 2,421 个重复组合、2,478 条多余记录。其中 1,761 组完全重复，660 组存在字段冲突。
 - 原始 Excel、重复明细报告和其他数据输出默认不提交 Git，规则见 [`.gitignore`](.gitignore)。
 
 ### 2. 商品查询与简道云批量同步 API
 
-[`product-api`](product-api) 已实现一个 Flask 应用，设计用于部署到阿里云 FC：
+[`product-api`](product-api) 现有 Flask 应用是旧测试模型版本，已实现以下接口，但尚未适配正式 `product_archive`：
 
 | 功能 | 方法与路径 |
 |---|---|
@@ -50,6 +54,8 @@
 数据库初始化、旧表迁移、环境变量和部署说明位于：
 
 - [`product-api/schema.sql`](product-api/schema.sql)
+- [`product-api/import_product_archive.sql`](product-api/import_product_archive.sql)
+- [`product-api/migration_002_product_archive_production.sql`](product-api/migration_002_product_archive_production.sql)
 - [`product-api/migration_001_product_sync.sql`](product-api/migration_001_product_sync.sql)
 - [`product-api/.env.example`](product-api/.env.example)
 - [`product-api/README.md`](product-api/README.md)
@@ -58,28 +64,28 @@
 ### 3. 测试与文档
 
 - [`product-api/tests/test_app.py`](product-api/tests/test_app.py) 当前包含 21 个单元测试，覆盖批次解析、业务校验、查询权限、Webhook 签名、同步结果回写、路由分发和重试策略；2026-08-06 本地验证结果为 21/21 通过。
+- [`product-api/tests/test_schema.py`](product-api/tests/test_schema.py) 包含正式表、联合唯一键、分类字典、审计、迁移和导入事务的结构契约测试。
 - `product-api/app.py` 已通过 Python 语法编译检查。
 - 批量同步设计、实现计划和表单调整记录保存在 [`docs/plans`](docs/plans)。
-- 生产部署和联调步骤已整理在 [`接下来要做的事.md`](接下来要做的事.md)。
+- 正式生产部署和联调步骤见 [`docs/plans/2026-08-10-enterprise-production-deployment.md`](docs/plans/2026-08-10-enterprise-production-deployment.md)。
 
 ## 未完成事项
 
 以下事项按优先级排列。
 
-### P0：统一数据库模型
+### P0：将 API 改造到正式模型
 
-- 决定业务唯一键最终采用：
-  - `product_no` 全局唯一；或
-  - `(brand, product_no)` 联合唯一。
-- 明确 `product-api/schema.sql` 中的精简 `products` 表与根目录完整 `product_archive` 表的关系：合并、映射，或分别作为业务表与主数据表。
-- 在模型确定后，同步修改 API 查询条件、批量写入逻辑、数据库迁移脚本和测试。
+- 将查询和 Webhook 从旧 `products` 表迁移到 `product_archive`。
+- 实现 Product No 多品牌候选、品牌精确查询和重复标记事务。
+- 实现完整资料、低频字段、状态维护和永久删除四类写入。
+- 将 Redis 作为可降级查询缓存，MySQL 继续承担幂等和事务正确性。
 - 导入完整商品档案前，人工处理 2,421 个重复组合，特别是 660 组字段冲突。
 
 ### P1：部署前准备
 
 - 备份当前可用的 FC 代码、全部环境变量、触发器地址和 RDS。
-- 在 RDS 检查或迁移 `products` 表，并创建 `product_sync_events`。
-- 创建三张简道云申请表，确认子表字段、主表字段、真实 `_widget_...` ID、`entry_id` 和 `app_id`。
+- 在企业 RDS 测试库执行完整正式结构并检查表、索引、约束和字符集。
+- 创建五张简道云申请表，确认子表字段、主表字段、真实 `_widget_...` ID、`entry_id` 和 `app_id`。
 - 创建最小权限的简道云 API Key、Webhook Secret、RDS 只读账号和受限写入账号。
 - 将真实配置录入 FC 环境变量；禁止将密钥写入仓库或部署包。
 
@@ -89,7 +95,7 @@
 - 依次验证健康检查、销售查询、维护查询、单条新增、重复新增、改名、停用、恢复启用和版本冲突。
 - 验证相同 `X-JDY-DeliverId` 重放时不会重复写库。
 - 依次进行 10、50、200 行批量测试，并确认任一行失败时整批回滚。
-- 验证三张表单的同步结果回写不会再次触发 Webhook。
+- 验证五张表单的同步结果回写不会再次触发 Webhook。
 - 记录 200 行同步耗时；若经常超过简道云同步响应窗口，改为异步任务或消息队列。
 
 ### P2：质量与运维
@@ -137,13 +143,13 @@ python -m pip install -r requirements.txt
 mysql -h <host> -u <user> -p < schema.sql
 ```
 
-升级已有商品表时，必须先创建 RDS 手动备份，再执行一次：
+企业正式 RDS 是空库，不执行旧迁移。只有需要保留测试 `products` 数据时，先创建备份、执行新版 `schema.sql`，人工补齐迁移映射，再按文件说明执行：
 
 ```bash
-mysql -h <host> -u <user> -p < migration_001_product_sync.sql
+mysql -h <host> -u <user> -p < migration_002_product_archive_production.sql
 ```
 
-不要在未确认字段现状时重复执行迁移脚本。
+首次 DMS 导入使用 `import_product_archive.sql` 的两个存储过程先校验、后转正式表。不要在未确认字段现状时执行或重复执行迁移。
 
 ### 配置环境变量
 
@@ -153,9 +159,9 @@ mysql -h <host> -u <user> -p < migration_001_product_sync.sql
 
 - 数据库：`DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`；
 - 查询鉴权：`READ_API_TOKEN`；
-- 三个 Webhook Secret；
-- 三组表单字段映射和结果字段映射；
-- 简道云 API Key、应用 ID 和三个表单 ID。
+- 五个 Webhook Secret；
+- 五组表单字段映射和结果字段映射；
+- 简道云 API Key、应用 ID 和五个表单 ID。
 
 ### 运行测试
 
@@ -165,6 +171,10 @@ mysql -h <host> -u <user> -p < migration_001_product_sync.sql
 python -m py_compile app.py
 python -m unittest discover -s tests -v
 ```
+
+数据库结构契约测试默认本地运行。可选的 MySQL 8 集成测试会创建并删除一个
+随机命名的临时数据库，只有同时显式设置 `MYSQL_TEST_ALLOW_CREATE_DROP=YES`、
+`MYSQL_TEST_HOST` 和 `MYSQL_TEST_USER` 时才执行；禁止对无隔离的生产账号启用。
 
 测试代码会设置不会连接真实数据库的默认环境变量，并通过 mock 隔离数据库与简道云 HTTP 请求。
 
@@ -199,13 +209,13 @@ Invoke-RestMethod `
 
 ## 关键设计决定
 
-1. **一个 FC Web 函数承载查询和三个 Webhook。** 通过路由级鉴权区分销售查询与简道云推送，减少部署单元。
+1. **一个 FC Web 函数承载查询和五个 Webhook。** 通过路由级鉴权区分销售查询与简道云推送，减少部署单元。
 2. **批次写入采用单事务。** 任何一行校验失败时整批回滚，避免申请单部分成功、部分失败。
 3. **幂等键使用 `X-JDY-DeliverId`。** 简道云重试不能导致商品被重复创建或重复修改。
 4. **并发控制使用 `version`。** 表单查询时保存版本号，提交时比较版本；`updated_at` 主要供用户查看。
-5. **停用是软删除。** 不执行物理 `DELETE`，停用商品仍占用业务编号并可恢复。
-6. **商品名称允许重复。** 唯一性由商品编号模型承担，而不是 `product_name`。
-7. **读写账号分离且写账号不授予 DELETE。** 降低查询接口泄露或误操作的影响范围。
+5. **日常停用是软删除。** 永久删除仅通过独立表单、完整审计和专用删除账号执行。
+6. **商品名称允许重复。** 业务唯一键是 `(brand, product_no)`，不是商品名称或 Product No 单列。
+7. **读、普通写入和永久删除账号分离。** 普通写入账号不授予 `DELETE`。
 8. **简道云结果只回写主表字段。** 请求包含 `is_start_trigger: false`，避免改写子表或产生回调循环。
 9. **原始 Excel 与分析输出不进入 Git。** 这些文件体积大，且可能包含业务数据；仓库只保存可复现的规则、代码和结构定义。
 10. **Product No 必须按文本处理。** 不转换大小写，不转数值，保留前导零；完整商品档案导入时另行执行清洗和标准化。
@@ -217,14 +227,15 @@ Invoke-RestMethod `
 ├── README.md                         # 项目总览和交接状态
 ├── AGENTS.md                         # Codex/开发代理工作约定
 ├── 商品档案建表_MySQL8.sql           # 完整商品档案模型
-├── 接下来要做的事.md                 # 生产部署与联调清单
 ├── 阿里云账号授权指南.md             # RAM 最小权限建议
-├── docs/plans/                       # 历史设计与实现计划
+├── docs/plans/                       # 正式实施基线和历史计划
 └── product-api/
     ├── app.py                        # Flask/FC 应用
-    ├── schema.sql                    # 精简商品 API 新库结构
-    ├── migration_001_product_sync.sql# 旧商品表升级脚本
+    ├── schema.sql                    # 企业空库正式完整结构
+    ├── migration_001_product_sync.sql# 历史测试表迁移
+    ├── migration_002_product_archive_production.sql # 旧测试数据受控迁移
+    ├── import_product_archive.sql    # DMS 校验和转正式表
     ├── requirements.txt              # Python 依赖
     ├── .env.example                  # 环境变量模板
-    └── tests/test_app.py             # 单元测试
+    └── tests/                        # API 与数据库结构测试
 ```

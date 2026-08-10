@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件供 Codex 和其他开发代理接手项目时使用。开始修改前，先阅读根目录 [`README.md`](README.md)、[`product-api/README.md`](product-api/README.md) 和 [`接下来要做的事.md`](接下来要做的事.md)。
+本文件供 Codex 和其他开发代理接手项目时使用。开始修改前，先阅读根目录 [`README.md`](README.md)、[`product-api/README.md`](product-api/README.md) 和正式部署计划 [`docs/plans/2026-08-10-enterprise-production-deployment.md`](docs/plans/2026-08-10-enterprise-production-deployment.md)。
 
 ## 项目目标
 
@@ -8,17 +8,19 @@
 
 - 从 Excel 商品档案清洗并导入 MySQL；
 - 通过阿里云 FC 提供商品查询；
-- 通过简道云批量新增、改名、停用和恢复商品；
+- 通过简道云批量新增、资料修改、状态维护、低频维护和受控永久删除；
 - 保证批次事务、幂等、并发安全和最小权限。
 
 ## 当前最高优先级
 
-在继续开发或导入数据前，先解决数据库模型不一致：
+正式模型已经由用户确认并写入 SQL：
 
-- `product-api/schema.sql`：`products.product_no` 全局唯一；
-- `商品档案建表_MySQL8.sql`：`product_archive (brand, product_no)` 联合唯一。
+- 正式表为 `product_archive`，内部主键为 `product_id`；
+- 业务唯一键为 `(brand, product_no)`；
+- 相同 Product No、不同品牌允许存在；
+- `is_duplicate_product_no` 按全部启用和停用记录计算。
 
-未经用户确认，不要擅自选择其中一种，也不要直接让 API 写入 `product_archive`。确定模型后，必须同步修改数据库结构、查询、Webhook 写入、迁移和测试。
+当前 `product-api/app.py` 仍是读取旧 `products` 表的测试版，不能与正式 SQL 一起部署。下一步必须同步改造查询、五条 Webhook、迁移、缓存和运行时测试；完成前不要将新版 `schema.sql` 用于现有 FC 的生产数据库。
 
 ## 开始工作前
 
@@ -36,7 +38,7 @@
 - 所有批次写入必须整批成功或整批回滚。
 - Webhook 使用签名、时间戳和 `X-JDY-DeliverId`；相同投递 ID 不得重复写库。
 - 改名和状态变更必须校验 `version`，成功后版本加一。
-- 停用只能修改状态，禁止物理删除商品。
+- 日常停用只能修改状态；永久删除仅允许经独立表单确认、完整审计并使用专用数据库账号执行。
 - 销售查询只返回 `active`；维护查询可以返回 `active` 和 `inactive`。
 - 业务错误回写失败详情并返回 2xx；数据库、网络或简道云 API 故障返回 5xx/503 供重试。
 - 简道云结果回写只包含主表结果字段，并保持 `is_start_trigger: false`。
@@ -47,11 +49,13 @@
 
 - `product-api/app.py`：运行时代码和 HTTP 路由。
 - `product-api/tests/test_app.py`：单元测试；新增行为必须同步增加测试。
-- `product-api/schema.sql`：新建精简商品 API 数据库。
-- `product-api/migration_001_product_sync.sql`：已有商品表的一次性增量迁移。
-- `商品档案建表_MySQL8.sql`：完整商品档案暂存表、正式表和媒体表。
+- `product-api/schema.sql`：企业空库正式完整结构。
+- `product-api/migration_001_product_sync.sql`：旧测试表的历史迁移，不用于企业空库。
+- `product-api/migration_002_product_archive_production.sql`：旧测试表到正式表的受控参考迁移。
+- `product-api/import_product_archive.sql`：DMS 暂存数据校验和原子转正式表。
+- `商品档案建表_MySQL8.sql`：与 `product-api/schema.sql` 对齐的正式完整结构。
 - `docs/plans/`：历史设计和实施计划，不代表生产环境已经完成。
-- `接下来要做的事.md`：生产部署、简道云配置和联调清单。
+- `docs/plans/2026-08-10-enterprise-production-deployment.md`：正式生产实施基线。
 
 ## 启动与验证
 
