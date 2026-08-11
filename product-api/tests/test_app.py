@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import time
 import unittest
 from decimal import Decimal
@@ -125,6 +126,34 @@ class ProductApiTests(unittest.TestCase):
         with patch.dict(os.environ, {"JDY_STATUS_FORM_MAP": json.dumps(mapping)}):
             with self.assertRaises(product_app.ConfigurationError):
                 product_app.load_form_mapping("status")
+
+    def test_form_and_result_mappings_can_load_from_file(self):
+        form = product_app.default_mapping("status")
+        result = {
+            "sync_status": "status", "success_count": "count", "error_detail": "error",
+            "synced_at": "time", "deliver_id": "deliver",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mappings.json"
+            path.write_text(json.dumps({"status": {"form": form, "result": result}}), encoding="utf-8")
+            environment = {
+                "JDY_MAPPING_FILE": str(path),
+                "JDY_STATUS_FORM_MAP": "",
+                "JDY_STATUS_RESULT_FIELD_MAP": "",
+            }
+            with patch.dict(os.environ, environment):
+                self.assertEqual(form, product_app.load_form_mapping("status"))
+                self.assertEqual(result, product_app.result_field_mapping("status"))
+
+    def test_example_mapping_file_covers_all_forms(self):
+        environment = {"JDY_MAPPING_FILE": str(PROJECT_DIR / "jdy_form_mappings.example.json")}
+        for prefix in product_app.FORM_PREFIX.values():
+            environment[f"{prefix}_FORM_MAP"] = ""
+            environment[f"{prefix}_RESULT_FIELD_MAP"] = ""
+        with patch.dict(os.environ, environment):
+            for form_name in product_app.FORM_PREFIX:
+                self.assertIsInstance(product_app.load_form_mapping(form_name), dict)
+                self.assertIsInstance(product_app.result_field_mapping(form_name), dict)
         mapping = product_app.default_mapping("status")
         mapping["main"]["operation_reason"] = mapping["main"]["operation"]
         with patch.dict(os.environ, {"JDY_STATUS_FORM_MAP": json.dumps(mapping)}):

@@ -75,11 +75,12 @@ import_product_archive.sql
 
 ## 环境变量
 
-完整清单和五张表单映射模板见 [`.env.example`](.env.example)。正式环境必须分别配置：
+环境变量完整清单见 [`.env.example`](.env.example)，五张表单字段映射模板见 [`jdy_form_mappings.example.json`](jdy_form_mappings.example.json)。正式环境必须分别配置：
 
 - RDS：`READ_DB_*`、`WRITE_DB_*`、`DELETE_DB_*`；
 - 查询：`READ_API_TOKEN`、`CORS_ALLOW_ORIGIN`；
-- 简道云：五组 `SECRET`、`ENTRY_ID`、`FORM_MAP`、`RESULT_FIELD_MAP`；
+- 简道云环境变量：五组 `SECRET`、`ENTRY_ID` 和 `JDY_MAPPING_FILE`；
+- 简道云映射文件：复制示例为 `jdy_form_mappings.json`，替换真实字段ID后随代码上传；
 - 公共回写：`JDY_API_KEY`、`JDY_APP_ID`。
 
 不要将真实 `.env`、数据库密码、Token、API Key或Webhook Secret加入部署包或Git。

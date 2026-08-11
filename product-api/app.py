@@ -7,6 +7,7 @@ import re
 import time
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 import requests
 from flask import Flask, jsonify, request
@@ -306,31 +307,55 @@ def default_mapping(form_name):
     return {"subform": "items", "main": main, "row": row}
 
 
+def load_mapping_file():
+    path = Path(os.getenv("JDY_MAPPING_FILE", "").strip() or Path(__file__).with_name("jdy_form_mappings.json"))
+    if not path.is_file():
+        return {}
+    try:
+        if path.stat().st_size > 65536:
+            raise ConfigurationError("简道云字段映射文件不能超过64KB")
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ConfigurationError("简道云字段映射文件无法读取或不是有效JSON") from exc
+    if not isinstance(content, dict):
+        raise ConfigurationError("简道云字段映射文件根节点必须是JSON对象")
+    return content
+
+
+def configured_mapping(form_name, mapping_type, env_name):
+    raw = os.getenv(env_name, "").strip()
+    if raw:
+        try:
+            return json.loads(raw), env_name
+        except json.JSONDecodeError as exc:
+            raise ConfigurationError(f"{env_name}不是有效JSON") from exc
+    form_config = load_mapping_file().get(form_name, {})
+    if isinstance(form_config, dict) and mapping_type in form_config:
+        return form_config[mapping_type], f"字段映射文件.{form_name}.{mapping_type}"
+    return None, env_name
+
+
 def load_form_mapping(form_name):
     env_name = f"{FORM_PREFIX[form_name]}_FORM_MAP"
-    raw = os.getenv(env_name, "").strip()
-    if not raw:
+    mapping, source_name = configured_mapping(form_name, "form", env_name)
+    if mapping is None:
         return default_mapping(form_name)
-    try:
-        mapping = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ConfigurationError(f"{env_name}不是有效JSON") from exc
     if not isinstance(mapping, dict) or not isinstance(mapping.get("subform"), str):
-        raise ConfigurationError(f"{env_name}结构无效")
+        raise ConfigurationError(f"{source_name}结构无效")
     if not isinstance(mapping.get("main"), dict) or not isinstance(mapping.get("row"), dict):
-        raise ConfigurationError(f"{env_name}结构无效")
+        raise ConfigurationError(f"{source_name}结构无效")
     expected = default_mapping(form_name)
     missing_main = set(expected["main"]) - set(mapping["main"])
     missing_row = set(expected["row"]) - set(mapping["row"])
     if missing_main or missing_row:
         raise ConfigurationError(
-            f"{env_name}缺少字段：" + ", ".join(sorted(missing_main | missing_row))
+            f"{source_name}缺少字段：" + ", ".join(sorted(missing_main | missing_row))
         )
     widget_ids = [mapping["subform"], *mapping["main"].values(), *mapping["row"].values()]
     if any(not isinstance(widget_id, str) or not widget_id.strip() for widget_id in widget_ids):
-        raise ConfigurationError(f"{env_name}中的字段ID必须是非空字符串")
+        raise ConfigurationError(f"{source_name}中的字段ID必须是非空字符串")
     if len(widget_ids) != len(set(widget_ids)):
-        raise ConfigurationError(f"{env_name}中的字段ID不能重复")
+        raise ConfigurationError(f"{source_name}中的字段ID不能重复")
     return mapping
 
 
@@ -689,18 +714,15 @@ def mark_callback_completed(form_name, deliver_id):
 
 def result_field_mapping(form_name):
     env_name = f"{FORM_PREFIX[form_name]}_RESULT_FIELD_MAP"
-    try:
-        mapping = json.loads(os.getenv(env_name, ""))
-    except json.JSONDecodeError as exc:
-        raise ConfigurationError(f"{env_name}不是有效JSON") from exc
+    mapping, source_name = configured_mapping(form_name, "result", env_name)
     required = {"sync_status", "success_count", "error_detail", "synced_at", "deliver_id"}
     if not isinstance(mapping, dict) or not required.issubset(mapping):
-        raise ConfigurationError(f"{env_name}缺少结果字段映射")
+        raise ConfigurationError(f"{source_name}缺少结果字段映射")
     widget_ids = [mapping[key] for key in sorted(required)]
     if any(not isinstance(widget_id, str) or not widget_id.strip() for widget_id in widget_ids):
-        raise ConfigurationError(f"{env_name}中的字段ID必须是非空字符串")
+        raise ConfigurationError(f"{source_name}中的字段ID必须是非空字符串")
     if len(widget_ids) != len(set(widget_ids)):
-        raise ConfigurationError(f"{env_name}中的字段ID不能重复")
+        raise ConfigurationError(f"{source_name}中的字段ID不能重复")
     return mapping
 
 

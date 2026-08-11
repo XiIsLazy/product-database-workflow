@@ -68,7 +68,7 @@ POST /v1/products/maintenance-lookup
 
 ## 6. 字段映射
 
-五个 `JDY_*_FORM_MAP` 的格式为：
+字段映射默认从 `/code/jdy_form_mappings.json` 读取。该文件由 `jdy_form_mappings.example.json` 复制而来，每张表的 `form` 格式为：
 
 ```json
 {
@@ -78,13 +78,13 @@ POST /v1/products/maintenance-lookup
 }
 ```
 
-五个 `JDY_*_RESULT_FIELD_MAP` 只映射主表的：
+每张表的 `result` 只映射主表的：
 
 ```text
 sync_status, success_count, error_detail, synced_at, deliver_id
 ```
 
-映射中的控件 ID 必须为非空字符串且不能重复。完整逻辑字段清单见 `.env.example`。不要凭显示名称猜控件 ID，应从简道云正式表单配置中复制真实 `_widget_...` 值。
+映射中的控件 ID 必须为非空字符串且不能重复。完整逻辑字段清单见 `jdy_form_mappings.example.json`。不要凭显示名称猜控件 ID，应从简道云正式表单配置中复制真实 `_widget_...` 值。映射不放入FC环境变量，是为了避免五张表配置超过环境变量总大小限制；环境变量 `JDY_MAPPING_FILE` 只保存文件路径。
 
 ## 7. 三个数据库账号
 

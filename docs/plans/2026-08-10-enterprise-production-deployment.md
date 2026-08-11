@@ -430,8 +430,12 @@ JDY_DELETE_*
 
 - `SECRET`
 - `ENTRY_ID`
-- `FORM_MAP`
-- `RESULT_FIELD_MAP`
+
+字段映射不放入环境变量，统一保存在随代码上传的 `jdy_form_mappings.json`。环境变量只增加：
+
+```text
+JDY_MAPPING_FILE=/code/jdy_form_mappings.json
+```
 
 公共配置：
 
@@ -598,7 +602,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - [ ] 完成五张简道云表单字段和显隐规则。
 - [ ] 记录 App ID、五个 Entry ID 和全部字段 ID。
 - [ ] 生成五个独立 Webhook Secret。
-- [ ] 配置五组 FORM_MAP 和 RESULT_FIELD_MAP。
+- [ ] 复制并填写 `jdy_form_mappings.json`，上传到FC代码目录。
 - [ ] 配置销售合同公司显隐及候选品牌事件。
 - [ ] 暂时不要开放普通用户。
 

@@ -10,6 +10,8 @@
 
 ---
 
+如果你需要“打开哪个页面、点哪个按钮、填写什么值”的逐屏说明，请优先使用根目录 `正式部署逐屏操作手册.md`。本文保留为依赖关系和阶段门总览。
+
 ## 1. 如何使用本文档
 
 本文按严格依赖顺序执行。每个阶段都包含：
@@ -126,6 +128,7 @@
 - [ ] 将该交换机CIDR加入RDS白名单。
 - [ ] 不开放 `0.0.0.0/0`。
 - [ ] 不为数据库申请不必要的公网访问。
+- [ ] 打开RDS“账号管理”，确认是否已有高权限管理账号；如果没有，先创建一个并只供DMS建库、授权和迁移使用，禁止填入FC。
 
 ### 完成证据
 
@@ -133,6 +136,7 @@
 - FC的VPC配置截图；
 - RDS白名单包含准确的交换机CIDR；
 - 已记录RDS内网域名和3306端口。
+- 已有一个可登录DMS的RDS高权限管理账号。
 
 ### 阶段门
 
@@ -425,7 +429,7 @@ curl -i \
 
 ### 阶段门
 
-表单字段未冻结前，不要填写FC的 `FORM_MAP`。字段删除重建可能改变字段ID，过早配置只会制造无效映射。
+表单字段未冻结前，不要填写正式 `jdy_form_mappings.json`。字段删除重建可能改变字段ID，过早配置只会制造无效映射。
 
 ## 11. 阶段8：收集简道云标识和凭据
 
@@ -442,7 +446,8 @@ curl -i \
 - [ ] 逐张复制所有子字段 `_widget_...` ID。
 - [ ] 逐张复制五个结果主表字段ID。
 - [ ] 为五张表分别生成不同的Webhook Secret。
-- [ ] 创建一张受控字段映射记录表，禁止只保存在聊天中。
+- [ ] 复制 `product-api/jdy_form_mappings.example.json`，命名为 `jdy_form_mappings.json`。
+- [ ] 将真实字段ID填入 `jdy_form_mappings.json`，禁止只保存在聊天中。
 
 ### 完成证据
 
@@ -460,7 +465,7 @@ Result Widget IDs
 
 任何字段ID不确定时不得猜测。应回到简道云表单配置或事件调试数据中重新确认。
 
-## 12. 阶段9：配置FC第二阶段环境变量
+## 12. 阶段9：上传字段映射文件并补充FC环境变量
 
 ### 前置条件
 
@@ -470,6 +475,7 @@ Result Widget IDs
 
 ```text
 product-api/.env.example
+product-api/jdy_form_mappings.example.json
 ```
 
 ### 操作
@@ -477,10 +483,11 @@ product-api/.env.example
 - [ ] 填写 `JDY_API_KEY` 和 `JDY_APP_ID`。
 - [ ] 填写五组 `JDY_*_ENTRY_ID`。
 - [ ] 填写五组 `JDY_*_SECRET`。
-- [ ] 按真实字段ID生成五组 `JDY_*_FORM_MAP`。
-- [ ] 生成五组 `JDY_*_RESULT_FIELD_MAP`。
-- [ ] 确认所有映射为单行合法JSON。
+- [ ] 在本地或FC WebIDE中打开 `jdy_form_mappings.json`。
+- [ ] 按真实字段ID填写五组 `form` 和 `result`。
 - [ ] 确认每个控件ID非空且同一映射内不重复。
+- [ ] 将文件上传到FC `/code/jdy_form_mappings.json`。
+- [ ] 环境变量设置 `JDY_MAPPING_FILE=/code/jdy_form_mappings.json`。
 - [ ] 更新FC环境变量并发布新的测试版本。
 - [ ] 再次验证 `/health` 和空库查询。
 
@@ -493,7 +500,7 @@ product-api/.env.example
 
 ### 阶段门
 
-FC更新简道云变量后无法启动时，不得配置数据推送。优先检查JSON格式、字段ID重复、环境变量换行和引号问题。
+FC更新配置后无法启动时，不得配置数据推送。优先检查映射文件名、JSON格式、文件路径、字段ID重复和环境变量值。
 
 ## 13. 阶段10：按业务依赖逐条联调五张表
 
@@ -778,13 +785,16 @@ ANALYZE TABLE product_catalog.product_archive;
 3. product-api/.env.example
    阶段5配置RDS和查询变量，阶段9补充简道云变量。
 
-4. product-api/app.py + product-api/requirements.txt
+4. product-api/jdy_form_mappings.example.json
+   阶段8复制为正式映射文件并填写真实字段ID。
+
+5. product-api/app.py + product-api/requirements.txt
    阶段5部署FC。
 
-5. product-api/APP_PY_EXPLANATION.md
+6. product-api/APP_PY_EXPLANATION.md
    阶段7～10核对表单逻辑和Webhook处理。
 
-6. product-api/import_product_archive.sql
+7. product-api/import_product_archive.sql
    阶段13～14导入正式数据。
 ```
 

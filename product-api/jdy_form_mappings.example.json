@@ -1,0 +1,141 @@
+{
+  "create": {
+    "form": {
+      "subform": "_widget_items",
+      "main": {},
+      "row": {
+        "product_no": "_widget_product_no",
+        "category_l1": "_widget_category_l1",
+        "category_l2": "_widget_category_l2",
+        "brand": "_widget_brand",
+        "replace_no": "_widget_replace_no",
+        "product_name_en": "_widget_product_name_en",
+        "product_name_zh": "_widget_product_name_zh",
+        "minimum_order_qty": "_widget_minimum_order_qty",
+        "unit": "_widget_unit",
+        "equipment_model": "_widget_equipment_model",
+        "equipment_serial_no": "_widget_equipment_serial_no",
+        "engine_model": "_widget_engine_model",
+        "sales_order_no": "_widget_sales_order_no",
+        "engine_serial_no": "_widget_engine_serial_no",
+        "origin": "_widget_origin",
+        "remark": "_widget_remark"
+      }
+    },
+    "result": {
+      "sync_status": "_widget_sync_status",
+      "success_count": "_widget_success_count",
+      "error_detail": "_widget_error_detail",
+      "synced_at": "_widget_synced_at",
+      "deliver_id": "_widget_deliver_id"
+    }
+  },
+  "update": {
+    "form": {
+      "subform": "_widget_items",
+      "main": {},
+      "row": {
+        "product_id": "_widget_product_id",
+        "version": "_widget_version",
+        "product_no": "_widget_product_no",
+        "category_l1": "_widget_category_l1",
+        "category_l2": "_widget_category_l2",
+        "brand": "_widget_brand",
+        "replace_no": "_widget_replace_no",
+        "product_name_en": "_widget_product_name_en",
+        "product_name_zh": "_widget_product_name_zh",
+        "minimum_order_qty": "_widget_minimum_order_qty",
+        "unit": "_widget_unit",
+        "equipment_model": "_widget_equipment_model",
+        "equipment_serial_no": "_widget_equipment_serial_no",
+        "engine_model": "_widget_engine_model",
+        "sales_order_no": "_widget_sales_order_no",
+        "engine_serial_no": "_widget_engine_serial_no",
+        "origin": "_widget_origin",
+        "remark": "_widget_remark"
+      }
+    },
+    "result": {
+      "sync_status": "_widget_sync_status",
+      "success_count": "_widget_success_count",
+      "error_detail": "_widget_error_detail",
+      "synced_at": "_widget_synced_at",
+      "deliver_id": "_widget_deliver_id"
+    }
+  },
+  "status": {
+    "form": {
+      "subform": "_widget_items",
+      "main": {
+        "operation": "_widget_operation",
+        "operation_reason": "_widget_operation_reason"
+      },
+      "row": {
+        "product_id": "_widget_product_id",
+        "version": "_widget_version",
+        "product_no": "_widget_product_no"
+      }
+    },
+    "result": {
+      "sync_status": "_widget_sync_status",
+      "success_count": "_widget_success_count",
+      "error_detail": "_widget_error_detail",
+      "synced_at": "_widget_synced_at",
+      "deliver_id": "_widget_deliver_id"
+    }
+  },
+  "low_frequency": {
+    "form": {
+      "subform": "_widget_items",
+      "main": {},
+      "row": {
+        "product_id": "_widget_product_id",
+        "version": "_widget_version",
+        "product_no": "_widget_product_no",
+        "company_code": "_widget_company_code",
+        "photo_ref": "_widget_photo_ref",
+        "video_ref": "_widget_video_ref",
+        "length_mm": "_widget_length_mm",
+        "width_mm": "_widget_width_mm",
+        "height_mm": "_widget_height_mm",
+        "weight_kg": "_widget_weight_kg",
+        "volume_m3": "_widget_volume_m3",
+        "hs_code": "_widget_hs_code",
+        "initial_inventory_qty": "_widget_initial_inventory_qty",
+        "reference_oem_retail_price": "_widget_reference_oem_retail_price",
+        "reference_aftermarket_retail_price": "_widget_reference_aftermarket_retail_price",
+        "price_snapshot_at": "_widget_price_snapshot_at",
+        "price_source": "_widget_price_source"
+      }
+    },
+    "result": {
+      "sync_status": "_widget_sync_status",
+      "success_count": "_widget_success_count",
+      "error_detail": "_widget_error_detail",
+      "synced_at": "_widget_synced_at",
+      "deliver_id": "_widget_deliver_id"
+    }
+  },
+  "delete": {
+    "form": {
+      "subform": "_widget_items",
+      "main": {
+        "delete_reason": "_widget_delete_reason",
+        "confirm_text": "_widget_confirm_text",
+        "risk_confirm": "_widget_risk_confirm"
+      },
+      "row": {
+        "product_id": "_widget_product_id",
+        "version": "_widget_version",
+        "product_no": "_widget_product_no"
+      }
+    },
+    "result": {
+      "sync_status": "_widget_sync_status",
+      "success_count": "_widget_success_count",
+      "error_detail": "_widget_error_detail",
+      "synced_at": "_widget_synced_at",
+      "deliver_id": "_widget_deliver_id"
+    }
+  }
+}

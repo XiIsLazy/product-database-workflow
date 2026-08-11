@@ -12,7 +12,7 @@
 - 五类批次每张申请 1～200 行，整批成功或整批回滚。
 - MySQL同时承担商品查询、事务写入、幂等事件和逐商品前后快照。
 - 日常停用为软删除；受控永久删除使用独立数据库账号。
-- 本地共发现 46 个测试，其中 39 个通过，7 个需要显式配置临时 MySQL 8 后才运行。
+- 本地共发现 48 个测试，其中 41 个通过，7 个需要显式配置临时 MySQL 8 后才运行。
 
 ## 正式接口
 
@@ -30,12 +30,14 @@
 ## 关键文件
 
 - [`正式部署操作手册.md`](正式部署操作手册.md)：从 RDS 建库、账号授权、FC、简道云到验收和回退的实际操作顺序。
+- [`正式部署逐屏操作手册.md`](正式部署逐屏操作手册.md)：面向实际操作者的逐屏点击、填写值、预期结果和排错说明。
 - [`商品档案建表_MySQL8.sql`](商品档案建表_MySQL8.sql)：完整正式数据库结构副本。
 - [`product-api/schema.sql`](product-api/schema.sql)：企业空库应执行的正式建表脚本。
 - [`product-api/import_product_archive.sql`](product-api/import_product_archive.sql)：DMS 暂存数据校验和事务化转正式表。
 - [`product-api/migration_002_product_archive_production.sql`](product-api/migration_002_product_archive_production.sql)：仅供保留旧测试库时参考，企业空库不执行。
 - [`product-api/app.py`](product-api/app.py)：FC 正式运行代码。
-- [`product-api/.env.example`](product-api/.env.example)：全部环境变量和五张表单字段映射模板。
+- [`product-api/.env.example`](product-api/.env.example)：全部FC环境变量模板。
+- [`product-api/jdy_form_mappings.example.json`](product-api/jdy_form_mappings.example.json)：五张简道云表的字段映射模板。
 - [`product-api/README.md`](product-api/README.md)：接口、约束、本地测试和 FC 运行说明。
 - [`product-api/APP_PY_EXPLANATION.md`](product-api/APP_PY_EXPLANATION.md)：程序处理流程和简道云配置说明。
 - [`docs/plans/2026-08-10-enterprise-production-deployment.md`](docs/plans/2026-08-10-enterprise-production-deployment.md)：冻结的正式设计及实施基线。
@@ -61,7 +63,7 @@ python -m unittest discover -s tests -v
 1. 在隔离的 MySQL 8 测试库执行 `product-api/schema.sql` 和全部集成测试。
 2. 在企业 RDS 空库建表，创建只读、普通写入、永久删除三个最小权限账号。
 3. 在简道云重建五张表，记录真实字段 ID、Entry ID 和各自 Webhook Secret。
-4. 把真实值录入 FC 环境变量，部署一个 Web 函数并通过VPC接通RDS。
+4. 把数据库和密钥值录入FC环境变量，把简道云字段ID填入映射JSON文件，部署一个Web函数并通过VPC接通RDS。
 5. 依次完成健康检查、单条、50 行、200 行、幂等和回退验收。
 6. 清洗数据先导入暂存表，校验为零错误后再转入正式表，最后切换销售合同查询。
 

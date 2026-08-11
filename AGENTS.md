@@ -48,6 +48,7 @@
 ## 目录职责
 
 - `product-api/app.py`：运行时代码和 HTTP 路由。
+- `product-api/jdy_form_mappings.example.json`：五张简道云表的字段映射模板；正式映射文件不提交Git。
 - `product-api/tests/test_app.py`：单元测试；新增行为必须同步增加测试。
 - `product-api/schema.sql`：企业空库正式完整结构。
 - `product-api/migration_001_product_sync.sql`：旧测试表的历史迁移，不用于企业空库。
