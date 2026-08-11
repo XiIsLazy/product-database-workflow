@@ -1,12 +1,12 @@
 # 商品档案正式版 FC API
 
-单个阿里云 FC Web 函数连接 RDS MySQL 和 Redis，为简道云提供商品查询和五类批量维护。RDS 的 `product_archive` 是事实来源；Redis只缓存查询，失效时自动回退RDS。
+单个阿里云 FC Web 函数直接连接 RDS MySQL，为简道云提供商品查询和五类批量维护。RDS 的 `product_archive` 是唯一事实来源。
 
 ## 接口
 
 | 接口 | 用途 | 数据范围 |
 |---|---|---|
-| `GET /health` | 检查RDS和Redis | Bearer Token |
+| `GET /health` | 检查RDS连接 | Bearer Token |
 | `POST /v1/products/lookup` | 销售合同查询 | 仅 `active` |
 | `POST /v1/products/maintenance-lookup` | 五张维护表查询 | `active`、`inactive` |
 | `POST /v1/webhooks/jdy/products/batch-create` | 批量新增 | 1～200行 |
@@ -52,10 +52,10 @@
 - 五类批次均为1～200行，任何一行失败则整批不变更商品。
 - 修改、状态、低频维护和永久删除都校验 `product_id + version + product_no`。
 - 新增、修改和永久删除会在同一事务重算同件号全部记录的重复标记。
-- `product_sync_events.deliver_id` 是幂等权威；Redis不参与业务幂等。
+- `product_sync_events.deliver_id` 是幂等权威。
 - 数据库提交成功但简道云回写失败时，重试只回写结果，不重复变更商品。
 - 普通写入账号无 `DELETE` 权限；永久删除使用单独账号并保存删除前快照。
-- Redis读写、超时或失效不会阻止RDS查询和Webhook写入。
+- 查询直接使用RDS索引和SQLAlchemy连接池，不依赖额外缓存服务。
 
 ## 数据库
 
@@ -78,7 +78,6 @@ import_product_archive.sql
 完整清单和五张表单映射模板见 [`.env.example`](.env.example)。正式环境必须分别配置：
 
 - RDS：`READ_DB_*`、`WRITE_DB_*`、`DELETE_DB_*`；
-- Redis：`REDIS_*`；
 - 查询：`READ_API_TOKEN`、`CORS_ALLOW_ORIGIN`；
 - 简道云：五组 `SECRET`、`ENTRY_ID`、`FORM_MAP`、`RESULT_FIELD_MAP`；
 - 公共回写：`JDY_API_KEY`、`JDY_APP_ID`。
@@ -114,7 +113,7 @@ python -m unittest tests.test_schema_mysql -v
 - 512 MB内存起步；
 - 函数超时10秒；
 - 单实例并发1～5；
-- FC、RDS、Redis在同地域并通过同一VPC内网互通；
+- FC和RDS在同地域并通过VPC内网互通；
 - HTTP触发器选择“无需认证”，应用在查询路由校验Bearer Token，在Webhook路由校验简道云签名；
 - 启动命令：`gunicorn -b 0.0.0.0:9000 app:app`。
 

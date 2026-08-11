@@ -20,7 +20,7 @@
 - 相同 Product No、不同品牌允许存在；
 - `is_duplicate_product_no` 按全部启用和停用记录计算。
 
-正式 API、五条 Webhook、Redis 缓存、幂等、审计、SQL 和本地测试已经完成并统一到 `product_archive`。当前最高优先级是：先在隔离 MySQL 8 测试库完成真实集成测试，再按 `正式部署操作手册.md` 配置企业 RDS、Redis、FC 和简道云。未经备份和测试环境验证，不得直接切换正式流量。
+正式 API、五条 Webhook、幂等、审计、SQL 和本地测试已经完成并统一到 `product_archive`。系统当前只使用企业 RDS MySQL，不依赖单独缓存服务。当前最高优先级是：先在隔离 MySQL 8 测试库完成真实集成测试，再按 `正式部署操作手册.md` 配置企业 RDS、FC 和简道云。未经备份和测试环境验证，不得直接切换正式流量。
 
 ## 开始工作前
 

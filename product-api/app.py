@@ -13,15 +13,6 @@ from flask import Flask, jsonify, request
 from sqlalchemy import URL, bindparam, create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-try:
-    import redis
-    from redis.exceptions import RedisError
-except ImportError:  # pragma: no cover - deployment dependency check
-    redis = None
-
-    class RedisError(Exception):
-        pass
-
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_REQUEST_BYTES", "1048576"))
@@ -147,36 +138,6 @@ def build_engine(role, pool_size=2, max_overflow=2):
 read_engine = build_engine("READ", 2, 3)
 write_engine = build_engine("WRITE", 2, 3)
 delete_engine = build_engine("DELETE", 1, 1)
-_redis_client = None
-_redis_initialized = False
-
-
-def redis_enabled():
-    return os.getenv("REDIS_ENABLED", "false").lower() in {"1", "true", "yes"}
-
-
-def get_redis_client():
-    global _redis_client, _redis_initialized
-    if not redis_enabled() or redis is None:
-        return None
-    if _redis_initialized:
-        return _redis_client
-    _redis_initialized = True
-    try:
-        _redis_client = redis.Redis(
-            host=os.environ["REDIS_HOST"], port=int(os.getenv("REDIS_PORT", "6379")),
-            db=int(os.getenv("REDIS_DB", "0")),
-            username=os.getenv("REDIS_USERNAME") or None,
-            password=os.getenv("REDIS_PASSWORD") or None,
-            ssl=os.getenv("REDIS_SSL", "false").lower() in {"1", "true", "yes"},
-            socket_connect_timeout=float(os.getenv("REDIS_CONNECT_TIMEOUT_SECONDS", "0.3")),
-            socket_timeout=float(os.getenv("REDIS_READ_TIMEOUT_SECONDS", "0.5")),
-            decode_responses=True,
-        )
-    except (KeyError, ValueError, RedisError):
-        logger.warning("Redis initialization failed; using MySQL only")
-        _redis_client = None
-    return _redis_client
 
 
 def json_safe(value):
@@ -449,86 +410,31 @@ def get_operator(data):
     return str(value)[:128]
 
 
-def product_select_statement(include_inactive, for_update=False, by_ids=False):
+def product_select_statement(include_inactive, for_update=False, by_ids=False, by_brand=False):
     columns = ", ".join(f"`{column}`" for column in PRODUCT_COLUMNS)
     where = "product_id IN :values" if by_ids else "product_no = :product_no"
+    brand_filter = " AND brand = :brand" if by_brand and not by_ids else ""
     status = "" if include_inactive else " AND product_status = 'active'"
     lock = " FOR UPDATE" if for_update else ""
-    sql = f"SELECT {columns} FROM product_archive WHERE {where}{status} ORDER BY product_no, brand, product_id{lock}"
+    sql = f"SELECT {columns} FROM product_archive WHERE {where}{brand_filter}{status} ORDER BY product_no, brand, product_id{lock}"
     statement = text(sql)
     return statement.bindparams(bindparam("values", expanding=True)) if by_ids else statement
 
 
 def fetch_lookup_rows(connection, product_no, brand=None, include_inactive=False):
-    rows = connection.execute(
-        product_select_statement(include_inactive), {"product_no": product_no}
-    ).mappings().all()
-    result = [dict(row) for row in rows]
+    parameters = {"product_no": product_no}
     if brand:
-        result = [row for row in result if row["brand"] == brand]
-    return result
-
-
-def cache_key(scope, product_no, brand):
-    no_hash = hashlib.sha256(product_no.encode()).hexdigest()
-    brand_hash = hashlib.sha256((brand or "*").encode()).hexdigest()
-    return f"product:lookup:v1:{scope}:{no_hash}:{brand_hash}", f"product:lookup-keys:v1:{no_hash}"
-
-
-def cache_get(scope, product_no, brand):
-    client = get_redis_client()
-    if client is None:
-        return None
-    key, _ = cache_key(scope, product_no, brand)
-    try:
-        value = client.get(key)
-        return json.loads(value) if value else None
-    except (RedisError, json.JSONDecodeError):
-        logger.warning("Redis read failed; using MySQL")
-        return None
-
-
-def cache_set(scope, product_no, brand, rows):
-    client = get_redis_client()
-    if client is None:
-        return
-    key, set_key = cache_key(scope, product_no, brand)
-    ttl = int(os.getenv("REDIS_LOOKUP_TTL_SECONDS", "300"))
-    try:
-        pipe = client.pipeline()
-        pipe.setex(key, ttl, dump_json(rows))
-        pipe.sadd(set_key, key)
-        pipe.expire(set_key, ttl + 60)
-        pipe.execute()
-    except RedisError:
-        logger.warning("Redis write failed; continuing without cache")
-
-
-def invalidate_product_cache(product_nos):
-    client = get_redis_client()
-    if client is None:
-        return
-    try:
-        for product_no in set(product_nos):
-            _, set_key = cache_key("sales", product_no, None)
-            keys = list(client.smembers(set_key))
-            if keys:
-                client.delete(*keys)
-            client.delete(set_key)
-    except RedisError:
-        logger.warning("Redis invalidation failed; cached values will expire")
+        parameters["brand"] = brand
+    rows = connection.execute(
+        product_select_statement(include_inactive, by_brand=bool(brand)), parameters
+    ).mappings().all()
+    return [dict(row) for row in rows]
 
 
 def lookup_rows(product_no, brand, include_inactive):
-    scope = "maintenance" if include_inactive else "sales"
-    cached = cache_get(scope, product_no, brand)
-    if cached is not None:
-        return cached
     with read_engine.connect() as connection:
         rows = fetch_lookup_rows(connection, product_no, brand, include_inactive)
-    safe_rows = json_safe(rows)
-    cache_set(scope, product_no, brand, safe_rows)
-    return safe_rows
+    return json_safe(rows)
 
 
 def lookup_payload(rows, product_no, include_inactive):
@@ -769,7 +675,6 @@ def process_batch_event(batch, deliver_id, operator, payload):
             finish_event(connection, deliver_id, result)
     except IntegrityError as exc:
         raise InfrastructureError("并发写入冲突，请由简道云重试") from exc
-    invalidate_product_cache(row["product_no"] for row in batch["rows"])
     return result
 
 
@@ -905,15 +810,7 @@ def health():
             connection.execute(text("SELECT 1"))
     except SQLAlchemyError:
         return json_response(False, "数据库暂时不可用", 503, database="unavailable")
-    redis_status = "disabled"
-    client = get_redis_client()
-    if client is not None:
-        try:
-            client.ping()
-            redis_status = "connected"
-        except RedisError:
-            redis_status = "unavailable"
-    return json_response(True, database="connected", redis=redis_status)
+    return json_response(True, database="connected")
 
 
 def lookup_response(include_inactive):

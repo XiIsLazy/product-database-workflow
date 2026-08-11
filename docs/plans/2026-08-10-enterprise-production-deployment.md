@@ -2,11 +2,11 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** 在 2026-08-14 前完成企业阿里云环境中的正式商品档案数据库、FC API、Redis 查询缓存、五张简道云维护表、销售合同查询和首次 DMS 导入的部署与验收。
+**Goal:** 在 2026-08-14 前完成企业阿里云环境中的正式商品档案数据库、FC API、五张简道云维护表、销售合同查询和首次 DMS 导入的部署与验收。
 
-**Architecture:** 使用一套阿里云 FC Web 应用承载销售查询、维护查询和五条简道云 Webhook；RDS MySQL 8.0 的 `product_archive` 是云数据库商品档案的事实来源，Redis 仅作为可降级的查询缓存。数据库使用 `(brand, product_no)` 联合唯一键、MySQL 审计表和 `X-JDY-DeliverId` 保证事务、并发和幂等；首批清洗数据先通过 DMS 导入暂存表，再写入正式表。
+**Architecture:** 使用一套阿里云 FC Web 应用承载销售查询、维护查询和五条简道云 Webhook；RDS MySQL 8.0 的 `product_archive` 是云数据库商品档案的唯一事实来源，查询通过数据库索引和连接池直接访问RDS。数据库使用 `(brand, product_no)` 联合唯一键、MySQL 审计表和 `X-JDY-DeliverId` 保证事务、并发和幂等；首批清洗数据先通过 DMS 导入暂存表，再写入正式表。
 
-**Tech Stack:** Python 3.10/3.12、Flask、Gunicorn、SQLAlchemy Core、PyMySQL、Requests、Redis、MySQL 8.0、阿里云 FC 3.0、阿里云 DMS、简道云。
+**Tech Stack:** Python 3.10/3.12、Flask、Gunicorn、SQLAlchemy Core、PyMySQL、Requests、MySQL 8.0、阿里云 FC 3.0、阿里云 DMS、简道云。
 
 ---
 
@@ -20,7 +20,7 @@
 |---|---|
 | 2026-08-10 周一 | 冻结范围、备份测试版本、确定资源网络、建立开发分支 |
 | 2026-08-11 周二 | 正式 SQL、API 核心改造和单元测试完成 |
-| 2026-08-12 周三 | FC 测试部署、Redis 接通、五张简道云表搭建完成 |
+| 2026-08-12 周三 | FC 测试部署、RDS内网接通、五张简道云表搭建完成 |
 | 2026-08-13 周四 | DMS 导入演练、单条/50行/200行和幂等联调完成 |
 | 2026-08-14 周五 | 正式导入、切换、验收、监控和回退演练完成 |
 
@@ -38,7 +38,7 @@
 |---|---|
 | 开发/Codex | 正式 SQL、`app.py`、测试、依赖、环境变量模板、部署及表单文档 |
 | 用户/业务 | 最终字段确认、清洗 CSV、简道云五张表和销售合同显隐规则 |
-| 阿里云管理员 | RDS/Redis/FC 网络、数据库账号、环境变量、日志、备份和 DMS 导入 |
+| 阿里云管理员 | RDS/FC 网络、数据库账号、环境变量、日志、备份和 DMS 导入 |
 | 验收人员 | 单条、200行、多品牌、幂等、永久删除和回退验收记录 |
 
 代码完成前，用户可以先执行资源网络、表单空壳和字段清单任务；不得提前执行正式导入或启用 Webhook。
@@ -231,35 +231,13 @@ KEY idx_product_updated_at (updated_at)
 
 永久删除后商品行不存在，因此此表的 `product_id` 不得使用会级联删除审计记录的外键。
 
-## 3. Redis 使用边界
+## 3. RDS查询边界
 
-Redis 已购买，但不能承担业务正确性职责。
-
-### 3.1 使用范围
-
-- 缓存销售和维护查询结果。
-- 缓存候选品牌列表。
-- 默认 TTL 建议 300 秒。
-- 商品新增、修改、状态变化和删除提交后，主动删除相同 Product No 的缓存键。
-- Redis 不可用时查询直接回退 RDS，Webhook 写入不应失败。
-
-### 3.2 禁止范围
-
-- 不用 Redis 代替 `product_sync_events.deliver_id` 唯一键。
-- 不用 Redis 锁代替 MySQL 行锁和事务。
-- 不把数据库密码、Token 或完整请求审计长期放入 Redis。
-- 不因 Redis 超时阻止商品写入。
-
-### 3.3 推荐缓存键
-
-```text
-product:lookup:v1:sales:<product_no>
-product:lookup:v1:sales:<product_no>:<brand>
-product:lookup:v1:maintenance:<product_no>
-product:lookup:v1:maintenance:<product_no>:<brand>
-```
-
-Product No 和品牌进入键前应进行安全编码或哈希，避免分隔符造成歧义。
+- 当前没有单独缓存资源，FC每次查询直接访问RDS。
+- 销售查询使用Product No和状态索引；品牌二次查询使用Product No、品牌和状态联合索引。
+- SQLAlchemy连接池负责复用数据库连接，但不缓存商品结果。
+- 首次导入后执行 `ANALYZE TABLE product_archive`，上线后观察慢SQL、CPU和连接数。
+- 只有监控证明RDS查询持续成为瓶颈时，才另行评估缓存，不在当前版本保留无效配置。
 
 ## 4. 五张简道云表单
 
@@ -301,7 +279,7 @@ Product No 和品牌进入键前应进行安全编码或哈希，避免分隔符
 3. Product No 已存在其他品牌时，将全部同号记录设为重复；
 4. 插入新商品，初始状态 `active`、version 1；
 5. 写逐商品审计；
-6. 提交后清除相关缓存。
+6. 提交事务。
 
 ### 4.3 批量修改商品资料
 
@@ -352,7 +330,7 @@ Product No 和品牌进入键前应进行安全编码或哈希，避免分隔符
 4. 写 `product_change_logs`；
 5. 物理删除商品；
 6. 重算同 Product No 剩余记录的重复标记；
-7. 提交后清除缓存。
+7. 提交事务。
 
 ## 5. 销售合同前端流程
 
@@ -423,20 +401,7 @@ DELETE_DB_PASSWORD
 
 不要继续依赖通用 `DB_USER/DB_PASSWORD` 作为生产账号。
 
-### 6.3 Redis 环境变量
-
-```text
-REDIS_ENABLED=true
-REDIS_HOST
-REDIS_PORT
-REDIS_PASSWORD
-REDIS_DB=0
-REDIS_LOOKUP_TTL_SECONDS=300
-REDIS_CONNECT_TIMEOUT_SECONDS=0.3
-REDIS_READ_TIMEOUT_SECONDS=0.5
-```
-
-### 6.4 查询和服务环境变量
+### 6.3 查询和服务环境变量
 
 ```text
 READ_API_TOKEN
@@ -449,7 +414,7 @@ SYNC_WARN_MS=1500
 LOG_LEVEL=INFO
 ```
 
-### 6.5 简道云环境变量
+### 6.4 简道云环境变量
 
 五组前缀：
 
@@ -477,7 +442,7 @@ JDY_APP_ID
 
 真实密码、Token、API Key 和 Secret 只能进入 FC 环境变量，不得写入 Git、Markdown、日志或部署包。
 
-### 6.6 FC 正式配置基线
+### 6.5 FC 正式配置基线
 
 第一版建议值：
 
@@ -490,7 +455,7 @@ JDY_APP_ID
 | HTTP 触发器 | 无需认证 | 查询和 Webhook 由应用按路由鉴权 |
 | 请求方法 | GET、POST、OPTIONS | `/health`、查询、Webhook 和跨域预检 |
 | 日志服务 | 开启 | 保留执行时间和错误，不记录密钥 |
-| VPC | 与 RDS、Redis 互通 | 优先使用内网地址 |
+| VPC | 与 RDS 互通 | 优先使用内网地址 |
 
 部署前根据 FC 最大实例数和单实例并发核算数据库连接上限：
 
@@ -501,14 +466,7 @@ JDY_APP_ID
 
 读、写、删除三个 SQLAlchemy Engine 不应全部配置过大的连接池。删除路由低频，删除 Engine 建议使用更小连接池。
 
-Redis 如启用账号或 TLS，再按实际实例增加可选变量：
-
-```text
-REDIS_USERNAME
-REDIS_SSL=false
-```
-
-环境不要求 TLS 时不得为了“兼容”把证书或私钥打进部署包。
+当前没有额外缓存连接、账号或证书需要配置。
 
 ## 7. 幂等状态机
 
@@ -533,7 +491,7 @@ REDIS_SSL=false
 - 业务失败：不重新执行业务写入，可重做失败结果回写并返回 2xx。
 - 基础设施错误导致事务回滚：没有成功事件和商品变化，下次重试重新处理。
 
-必须使用 MySQL 唯一键和事务处理并发认领；Redis 只能作快速缓存，不能作为最终幂等依据。
+必须使用 MySQL 唯一键和事务处理并发认领。
 
 ## 8. 数据库账号与权限
 
@@ -579,9 +537,9 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - [ ] 导出测试 FC 当前 `app.py`、依赖和全部非敏感配置名。
 - [ ] 记录测试 FC 触发器 URL、启动命令和运行时。
 - [ ] 备份销售合同现有前端事件代码。
-- [ ] 确认企业 RDS、Redis、FC 位于同一地域。
-- [ ] 确认 FC 可以加入访问 RDS 和 Redis 的 VPC。
-- [ ] 记录企业 RDS 和 Redis 的内网地址；不要写入 Git。
+- [ ] 确认企业 RDS和FC 位于同一地域。
+- [ ] 确认 FC 可以加入访问 RDS 的 VPC。
+- [ ] 记录企业 RDS 的内网地址；不要写入 Git。
 
 **下午**
 
@@ -613,7 +571,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - [ ] 用测试驱动改造 `app.py`。
 - [ ] 完成多结果查询、候选品牌和完整维护查询。
 - [ ] 完成五条 Webhook、重复标记、审计和永久删除。
-- [ ] 增加 Redis 缓存，验证 Redis 故障时回退 RDS。
+- [ ] 验证Product No和品牌查询使用RDS索引。
 - [ ] 运行语法检查和完整单元测试。
 
 **周二 Go/No-Go**
@@ -631,10 +589,9 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - [ ] 在企业 RDS 建立测试数据库或测试 Schema。
 - [ ] 执行正式建表 SQL。
 - [ ] 创建读、写、删除三个数据库账号。
-- [ ] 配置 Redis 白名单/VPC。
 - [ ] 部署 FC 测试版本，安装依赖。
-- [ ] 配置数据库、Redis和查询环境变量。
-- [ ] 验证 `/health`、RDS和Redis降级行为。
+- [ ] 配置数据库和查询环境变量。
+- [ ] 验证 `/health` 和RDS查询行为。
 
 **下午**
 
@@ -648,7 +605,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 **周三 Go/No-Go**
 
 - FC 能通过内网访问 RDS；
-- Redis 关闭或超时时查询仍可用；
+- RDS索引查询结果和响应时间符合预期；
 - 五张表字段 ID 映射完成；
 - 清洗文件已交付，否则本周只完成系统上线，不导入正式数据。
 
@@ -699,14 +656,14 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - [ ] 启用销售合同新前端事件。
 - [ ] 用正式环境测试件号完成冒烟测试。
 - [ ] 撤销临时导入账号权限。
-- [ ] 观察 FC 错误、执行时间、RDS连接数、Redis错误和简道云推送日志。
+- [ ] 观察 FC 错误、执行时间、RDS连接数、慢SQL和简道云推送日志。
 
 **周五完成标准**
 
 - 正式查询可用；
 - 五张表单可提交并正确回写；
 - 审计完整；
-- 缓存失效正确；
+- RDS查询索引和连接数正常；
 - 回退方案已经实际演练或至少完成桌面演练；
 - 所有密钥只存在于受控环境变量中。
 
@@ -754,7 +711,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 8. 运行测试。
 9. 提交：`feat: support branded product archive lookup`。
 
-### Task 3: 增加 Redis 可降级缓存
+### Task 3: 验证直接RDS查询
 
 **Files:**
 
@@ -764,13 +721,10 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 
 **Steps:**
 
-1. 写缓存命中、未命中、失效和 Redis 超时测试。
-2. 运行测试并确认失败。
-3. 添加 Redis 客户端依赖。
-4. 实现查询缓存和 Product No 粒度失效。
-5. Redis 异常只记录无敏感信息的警告并回退 RDS。
-6. 运行测试。
-7. 提交：`feat: add fail-open product lookup cache`。
+1. 写查询必定访问只读RDS连接的测试。
+2. 检查Product No及品牌查询使用固定参数化SQL。
+3. 检查正式表存在对应查询索引。
+4. 运行测试。
 
 ### Task 4: 实现批量新增和重复标记
 
@@ -785,7 +739,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 2. 写跨品牌同件号全部标记重复测试。
 3. 写并发和整批回滚测试。
 4. 实现稳定排序和 `FOR UPDATE` 锁定。
-5. 实现新增、审计和缓存失效。
+5. 实现新增、审计和重复标记重算。
 6. 运行测试。
 7. 提交：`feat: create branded products transactionally`。
 
@@ -858,7 +812,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 **Steps:**
 
 1. 更新五张表单、正式表和联合唯一键说明。
-2. 增加 Redis 和删除账号变量。
+2. 增加删除账号变量并删除缓存服务变量。
 3. 删除旧 `JDY_RENAME_*` 作为正式接口的误导性说明，替换为 `JDY_UPDATE_*`。
 4. 标记历史计划不代表生产完成状态。
 5. 检查所有示例无真实凭据。
@@ -923,7 +877,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 | 永久删除确认不完整 | 不删除 |
 | 永久删除 | 快照保留、商品删除、重复标记重算 |
 | 相同 deliver ID 重放 | 商品只变化一次 |
-| Redis 不可用 | 回退 RDS |
+| RDS暂时不可用 | 查询和Webhook返回503，FC不产生错误写入 |
 | 简道云回写失败 | 重试只补回写 |
 | 200 行中一行错误 | 200 行全部不变 |
 
@@ -962,13 +916,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - 不通过手工 `DELETE` 猜测性清理数据。
 - 根据上线时间、审计记录和备份决定恢复整个实例或执行审核后的补偿 SQL。
 
-### 14.3 Redis 回退
-
-- 设置 `REDIS_ENABLED=false` 或移除 Redis 配置。
-- 查询自动回退 RDS。
-- Redis 中没有权威业务状态，无需恢复 Redis 数据。
-
-### 14.4 单张表单故障
+### 14.3 单张表单故障
 
 - 只停用该表单对应的数据推送。
 - 不删除 `product_sync_events`。
@@ -980,7 +928,6 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 
 - FC 5xx、超时、冷启动和执行时间；
 - RDS CPU、连接数、慢 SQL 和锁等待；
-- Redis 连接错误、命中率和内存；
 - 简道云推送失败和重试；
 - `product_sync_events` 长期停留 `processing` 的记录；
 - `product_change_logs` 是否与业务申请数量一致；
@@ -996,7 +943,7 @@ GRANT SELECT, INSERT ON product_catalog.product_change_logs TO 'catalog_deleter'
 - 清洗数据通过暂存表导入并核对；
 - 五张简道云表及销售合同事件在正式环境通过验收；
 - 同一 Webhook 投递 ID 重放时商品只变化一次；
-- Redis 故障不影响正确性；
+- RDS查询索引、连接数和慢SQL处于可接受范围；
 - 普通写入账号没有 DELETE 权限；
 - 永久删除保留审计快照；
 - 200 行事务满足整批成功或整批回滚；

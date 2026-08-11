@@ -18,7 +18,6 @@ for role in ("READ", "WRITE", "DELETE"):
     os.environ.setdefault(f"{role}_DB_USER", f"{role.lower()}-user")
     os.environ.setdefault(f"{role}_DB_PASSWORD", "test-password")
 os.environ.setdefault("READ_API_TOKEN", "read-token-with-at-least-32-characters")
-os.environ.setdefault("REDIS_ENABLED", "false")
 for prefix in ("CREATE", "UPDATE", "STATUS", "LOW_FREQUENCY", "DELETE"):
     os.environ.setdefault(f"JDY_{prefix}_SECRET", f"{prefix.lower()}-secret")
 
@@ -193,35 +192,38 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual(401, self.client.post("/v1/products/lookup", json={"product_no": "P001"}).status_code)
         self.assertEqual(204, self.client.options("/v1/products/lookup").status_code)
 
-    def test_cache_hit_avoids_database(self):
-        with patch.object(product_app, "cache_get", return_value=[{"product_no": "P001"}]), \
-             patch.object(product_app.read_engine, "connect") as connect:
-            rows = product_app.lookup_rows("P001", None, False)
-        self.assertEqual("P001", rows[0]["product_no"])
-        connect.assert_not_called()
-
-    def test_cache_miss_queries_database_and_populates_cache(self):
+    def test_health_only_reports_rds(self):
         connection = MagicMock()
         context = MagicMock()
         context.__enter__.return_value = connection
-        with patch.object(product_app, "cache_get", return_value=None), \
-             patch.object(product_app, "fetch_lookup_rows", return_value=[current_product()]), \
-             patch.object(product_app, "cache_set") as cache_set, \
-             patch.object(product_app.read_engine, "connect", return_value=context):
-            product_app.lookup_rows("P001", None, False)
-        cache_set.assert_called_once()
+        with patch.object(product_app.read_engine, "connect", return_value=context):
+            response = self.client.get(
+                "/health",
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual({"success": True, "message": "", "database": "connected"}, response.get_json())
 
-    def test_redis_failure_is_fail_open(self):
-        client = MagicMock()
-        client.get.side_effect = product_app.RedisError("timeout")
-        with patch.object(product_app, "get_redis_client", return_value=client):
-            self.assertIsNone(product_app.cache_get("sales", "P001", None))
+    def test_lookup_queries_rds(self):
+        connection = MagicMock()
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with patch.object(product_app, "fetch_lookup_rows", return_value=[current_product()]) as fetch, \
+             patch.object(product_app.read_engine, "connect", return_value=context):
+            rows = product_app.lookup_rows("P001", None, False)
+        self.assertEqual("P001", rows[0]["product_no"])
+        fetch.assert_called_once_with(connection, "P001", None, False)
 
     def test_product_sql_uses_formal_table(self):
         sql = str(product_app.product_select_statement(False))
         self.assertIn("product_archive", sql)
         self.assertNotIn("FROM products", sql)
         self.assertIn("product_status = 'active'", sql)
+
+    def test_brand_lookup_is_filtered_in_rds(self):
+        sql = str(product_app.product_select_statement(False, by_brand=True))
+        self.assertIn("brand = :brand", sql)
+        self.assertIn("product_no = :product_no", sql)
 
     def test_existing_event_returns_original_result(self):
         row = {"status": "success", "success_count": 1,

@@ -2,7 +2,7 @@
 
 ## 1. 程序职责
 
-`app.py` 部署为一个阿里云 FC Web 函数，连接 RDS MySQL 和可选 Redis，承担：
+`app.py` 部署为一个阿里云 FC Web 函数，直接连接 RDS MySQL，承担：
 
 1. 销售合同按 Product No 查询启用商品；
 2. 简道云维护表查询启用和停用商品的完整资料；
@@ -25,7 +25,7 @@ POST /v1/products/maintenance-lookup
 - 匹配多条品牌时，返回 `match_count`、`requires_brand=true` 和 `candidates`，不自动选品牌。
 - 用户选择候选品牌后，用 `product_no + brand` 再查一次。
 - 维护查询额外返回隐藏字段 `product_id`、`version`；修改和删除提交时必须原样带回。
-- Redis 命中时直接返回；未命中查 RDS 并缓存。Redis 失败时自动查 RDS。
+- 每次查询都通过SQLAlchemy连接池访问RDS，并使用Product No及品牌索引定位记录。
 
 ## 3. 五张维护表
 
@@ -50,7 +50,6 @@ POST /v1/products/maintenance-lookup
   → 校验唯一键、product_id、product_no、version和状态
   → 整批更新商品、重复标记和逐商品审计
   → 提交事务
-  → 清除相同Product No的Redis缓存
   → 回写简道云主表结果
 ```
 
@@ -111,4 +110,4 @@ python -m py_compile app.py
 python -m unittest discover -s tests -v
 ```
 
-本地 mock 和结构契约测试通过并不替代 MySQL 8 集成测试。上线前必须在可删除的隔离测试库运行 `test_app_mysql.py` 和 `test_schema_mysql.py`，再按根目录 `正式部署操作手册.md` 做 FC、Redis、简道云和 200 行端到端验收。
+本地 mock 和结构契约测试通过并不替代 MySQL 8 集成测试。上线前必须在可删除的隔离测试库运行 `test_app_mysql.py` 和 `test_schema_mysql.py`，再按根目录 `正式部署操作手册.md` 做 FC、RDS、简道云和 200 行端到端验收。
