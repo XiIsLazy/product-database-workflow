@@ -39,6 +39,7 @@
 - [`product-api/README.md`](product-api/README.md)：接口、约束、本地测试和 FC 运行说明。
 - [`product-api/APP_PY_EXPLANATION.md`](product-api/APP_PY_EXPLANATION.md)：程序处理流程和简道云配置说明。
 - [`docs/plans/2026-08-10-enterprise-production-deployment.md`](docs/plans/2026-08-10-enterprise-production-deployment.md)：冻结的正式设计及实施基线。
+- [`docs/plans/2026-08-11-production-deployment-dependency-order.md`](docs/plans/2026-08-11-production-deployment-dependency-order.md)：从未初始化RDS开始，按不可颠倒依赖关系执行的逐阶段清单。
 
 原始 Excel、CSV、重复明细、部署 ZIP、`.env` 和缓存均不进入 Git。
 
