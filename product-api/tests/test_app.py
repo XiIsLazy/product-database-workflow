@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -13,684 +14,300 @@ sys.path.insert(0, str(PROJECT_DIR))
 os.environ.setdefault("DB_HOST", "127.0.0.1")
 os.environ.setdefault("DB_PORT", "3306")
 os.environ.setdefault("DB_NAME", "product_catalog")
-os.environ.setdefault("DB_USER", "test")
-os.environ.setdefault("DB_PASSWORD", "test")
-os.environ.setdefault("READ_API_TOKEN", "read-token")
-os.environ.setdefault("JDY_CREATE_SECRET", "create-secret")
-os.environ.setdefault("JDY_RENAME_SECRET", "rename-secret")
-os.environ.setdefault("JDY_STATUS_SECRET", "status-secret")
+for role in ("READ", "WRITE", "DELETE"):
+    os.environ.setdefault(f"{role}_DB_USER", f"{role.lower()}-user")
+    os.environ.setdefault(f"{role}_DB_PASSWORD", "test-password")
+os.environ.setdefault("READ_API_TOKEN", "read-token-with-at-least-32-characters")
+os.environ.setdefault("REDIS_ENABLED", "false")
+for prefix in ("CREATE", "UPDATE", "STATUS", "LOW_FREQUENCY", "DELETE"):
+    os.environ.setdefault(f"JDY_{prefix}_SECRET", f"{prefix.lower()}-secret")
 
 import app as product_app  # noqa: E402
 
 
-def create_mapping():
+def create_row(product_no="P001", brand="小松"):
     return {
-        "subform": "_widget_items",
-        "main": {},
-        "row": {
-            "product_no": "_widget_no",
-            "product_name": "_widget_name",
-        },
+        "product_no": product_no,
+        "category_l1": "零件",
+        "category_l2": "其他",
+        "brand": brand,
+        "product_name_zh": "测试商品",
+        "unit": "件",
     }
 
 
-def rename_mapping():
-    return {
-        "subform": "_widget_items",
-        "main": {},
-        "row": {
-            "product_no": "_widget_no",
-            "current_product_name": "_widget_current_name",
-            "new_product_name": "_widget_new_name",
-            "original_updated_at": "_widget_updated_at",
-            "original_version": "_widget_version",
-        },
-    }
-
-
-def status_mapping():
-    return {
-        "subform": "_widget_items",
-        "main": {
-            "operation": "_widget_operation",
-            "operation_reason": "_widget_reason",
-        },
-        "row": {
-            "product_no": "_widget_no",
-            "product_name": "_widget_name",
-            "original_updated_at": "_widget_updated_at",
-            "original_version": "_widget_version",
-        },
-    }
+def current_product(product_id=1, product_no="P001", brand="小松", version=1, status="active"):
+    result = {column: None for column in product_app.PRODUCT_COLUMNS}
+    result.update({
+        "product_id": product_id, "product_no": product_no, "brand": brand,
+        "category_l1": "零件", "category_l2": "其他", "product_name_zh": "测试商品",
+        "unit": "件", "version": version, "product_status": status,
+        "is_duplicate_product_no": 0,
+    })
+    return result
 
 
 class ProductApiTests(unittest.TestCase):
     def setUp(self):
         self.client = product_app.app.test_client()
 
-    def signed_request(
-        self, path, payload, secret, deliver_id="deliver-1"
-    ):
-        nonce = "nonce-1"
-        timestamp = str(int(time.time()))
-        signature = hashlib.sha1(
-            f"{nonce}:{payload}:{secret}:{timestamp}".encode()
-        ).hexdigest()
+    def signed_request(self, path, form_name, data, deliver_id="deliver-1"):
+        payload = json.dumps({"op": "data_create", "data": data}, ensure_ascii=False, separators=(",", ":"))
+        timestamp, nonce = str(int(time.time())), "nonce-1"
+        secret = os.environ[f"{product_app.FORM_PREFIX[form_name]}_SECRET"]
+        signature = hashlib.sha1(f"{nonce}:{payload}:{secret}:{timestamp}".encode()).hexdigest()
         return self.client.post(
-            f"{path}?nonce={nonce}&timestamp={timestamp}",
-            data=payload.encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "X-JDY-Signature": signature,
-                "X-JDY-DeliverId": deliver_id,
-            },
+            f"{path}?nonce={nonce}&timestamp={timestamp}", data=payload,
+            headers={"Content-Type": "application/json", "X-JDY-Signature": signature,
+                     "X-JDY-DeliverId": deliver_id},
         )
 
-    def test_parse_create_batch_from_wrapped_subform(self):
-        data = {
-            "_id": "request-1",
-            "_widget_items": {
-                "value": [
-                    {
-                        "_id": {"value": "row-1"},
-                        "_widget_no": {"value": "0001"},
-                        "_widget_name": {"value": "商品一"},
-                    }
-                ]
-            },
-        }
-        batch = product_app.parse_batch_payload(
-            data, "create", create_mapping()
-        )
-        self.assertEqual(batch["source_data_id"], "request-1")
-        self.assertEqual(batch["rows"][0]["product_no"], "0001")
-        self.assertEqual(batch["rows"][0]["product_name"], "商品一")
+    def test_product_no_preserves_leading_zero_and_rejects_lowercase(self):
+        self.assertEqual("0001/A", product_app.normalize_product_no("0001/A"))
+        with self.assertRaises(ValueError):
+            product_app.normalize_product_no("abc-1")
 
-    def test_parse_rename_batch_without_parent_operation(self):
-        data = {
-            "_id": "request-2",
-            "_widget_items": [
-                {
-                    "_widget_no": "P001",
-                    "_widget_current_name": "旧名称",
-                    "_widget_new_name": "新名称",
-                    "_widget_updated_at": "2026-07-28T08:00:00",
-                    "_widget_version": 3,
-                }
-            ],
-        }
-        batch = product_app.parse_batch_payload(
-            data, "rename", rename_mapping()
-        )
-        self.assertEqual(batch["operation"], "rename")
-        self.assertEqual(
-            batch["rows"][0]["original_version"], 3
-        )
+    def test_create_allows_same_number_for_different_brands(self):
+        data = {"_id": "x", "items": [create_row(brand="小松"), create_row(brand="山推")]}
+        batch = product_app.parse_batch_payload(data, "create", product_app.default_mapping("create"))
+        self.assertEqual(2, len(batch["rows"]))
 
-    def test_parse_status_requires_parent_operation_reason(self):
-        data = {
-            "_id": "request-3",
-            "_widget_operation": "停用商品",
-            "_widget_reason": "",
-            "_widget_items": [
-                {
-                    "_widget_no": "P001",
-                    "_widget_version": 1,
-                }
-            ],
-        }
+    def test_create_rejects_duplicate_brand_and_number_in_batch(self):
+        data = {"_id": "x", "items": [create_row(), create_row()]}
         with self.assertRaises(product_app.BatchBusinessError) as ctx:
-            product_app.parse_batch_payload(
-                data, "status", status_mapping()
-            )
-        self.assertIn("操作原因不能为空", ctx.exception.errors[0])
-
-    def test_parse_status_reactivate_reads_parent_reason(self):
-        data = {
-            "_id": "request-3b",
-            "_widget_operation": "恢复启用商品",
-            "_widget_reason": "重新销售",
-            "_widget_items": [
-                {
-                    "_widget_no": "P001",
-                    "_widget_version": 1,
-                }
-            ],
-        }
-        batch = product_app.parse_batch_payload(
-            data, "status", status_mapping()
-        )
-        self.assertEqual(batch["operation"], "reactivate")
-        self.assertEqual(
-            batch["operation_reason"], "重新销售"
-        )
-
-    def test_parse_status_rejects_unknown_operation(self):
-        data = {
-            "_id": "request-3c",
-            "_widget_operation": "修改商品名称",
-            "_widget_items": [
-                {
-                    "_widget_no": "P001",
-                    "_widget_version": 1,
-                }
-            ],
-        }
-        with self.assertRaises(product_app.BatchBusinessError) as ctx:
-            product_app.parse_batch_payload(
-                data, "status", status_mapping()
-            )
-        self.assertIn(
-            "停用商品或恢复启用商品",
-            ctx.exception.errors[0],
-        )
-
-    def test_batch_rejects_more_than_200_rows(self):
-        data = {
-            "_id": "request-4",
-            "_widget_items": [
-                {
-                    "_widget_no": f"P{i:03}",
-                    "_widget_name": "商品",
-                }
-                for i in range(201)
-            ],
-        }
-        with self.assertRaises(product_app.BatchBusinessError) as ctx:
-            product_app.parse_batch_payload(
-                data, "create", create_mapping()
-            )
-        self.assertIn("最多允许200行", ctx.exception.errors[0])
-
-    def test_batch_rejects_duplicate_product_no(self):
-        data = {
-            "_id": "request-5",
-            "_widget_items": [
-                {"_widget_no": "P001", "_widget_name": "A"},
-                {"_widget_no": "P001", "_widget_name": "B"},
-            ],
-        }
-        with self.assertRaises(product_app.BatchBusinessError) as ctx:
-            product_app.parse_batch_payload(
-                data, "create", create_mapping()
-            )
+            product_app.parse_batch_payload(data, "create", product_app.default_mapping("create"))
         self.assertIn("第2行", ctx.exception.errors[0])
 
-    def test_database_validation_create_rejects_inactive_existing(self):
-        batch = {
-            "action": "create",
-            "operation": "create",
-            "rows": [{"row_no": 1, "product_no": "P001"}],
-        }
-        errors = product_app.validate_database_state(
-            batch,
-            {
-                "P001": {
-                    "product_status": "inactive",
-                    "version": 2,
-                    "product_name": "旧商品",
-                }
-            },
-        )
-        self.assertIn("已存在且已停用", errors[0])
+    def test_batch_rejects_more_than_200_rows(self):
+        data = {"items": [create_row(f"P{i:03}") for i in range(201)]}
+        with self.assertRaises(product_app.BatchBusinessError):
+            product_app.parse_batch_payload(data, "create", product_app.default_mapping("create"))
 
-    def test_database_validation_rename_checks_version_and_name(self):
-        batch = {
-            "action": "rename",
-            "operation": "rename",
-            "rows": [
-                {
-                    "row_no": 1,
-                    "product_no": "P001",
-                    "new_product_name": "旧名称",
-                    "original_version": 2,
-                },
-                {
-                    "row_no": 2,
-                    "product_no": "P002",
-                    "new_product_name": "新名称",
-                    "original_version": 1,
-                },
-            ],
-        }
-        errors = product_app.validate_database_state(
-            batch,
-            {
-                "P001": {
-                    "product_status": "active",
-                    "version": 2,
-                    "product_name": "旧名称",
-                },
-                "P002": {
-                    "product_status": "active",
-                    "version": 2,
-                    "product_name": "名称",
-                },
-            },
-        )
-        self.assertEqual(len(errors), 2)
-        self.assertIn("名称相同", errors[0])
-        self.assertIn("重新查询", errors[1])
+    def test_update_requires_product_id_version_and_full_required_fields(self):
+        row = create_row()
+        row.update({"product_id": 8, "version": 3})
+        batch = product_app.parse_batch_payload({"_id": "test-update", "items": [row]}, "update", product_app.default_mapping("update"))
+        self.assertEqual(8, batch["rows"][0]["product_id"])
+        self.assertEqual("测试商品", batch["rows"][0]["product_name_zh"])
 
-    def test_database_validation_status_rules(self):
-        reactivate = {
-            "action": "status",
-            "operation": "reactivate",
-            "rows": [
-                {
-                    "row_no": 1,
-                    "product_no": "P001",
-                    "original_version": 1,
-                }
-            ],
-        }
-        deactivate = {
-            "action": "status",
-            "operation": "deactivate",
-            "rows": [
-                {
-                    "row_no": 1,
-                    "product_no": "P002",
-                    "original_version": 1,
-                }
-            ],
-        }
-        current = {
-            "P001": {
-                "product_status": "active",
-                "version": 1,
-                "product_name": "A",
-            },
-            "P002": {
-                "product_status": "inactive",
-                "version": 1,
-                "product_name": "B",
-            },
-        }
-        self.assertIn(
-            "不是停用状态",
-            product_app.validate_database_state(
-                reactivate, current
-            )[0],
-        )
-        self.assertIn(
-            "已经停用",
-            product_app.validate_database_state(
-                deactivate, current
-            )[0],
-        )
+    def test_low_frequency_normalizes_numbers_and_date(self):
+        row = {"product_id": 8, "version": 3, "product_no": "P001",
+               "weight_kg": "12.5", "price_snapshot_at": "2026-08-10"}
+        batch = product_app.parse_batch_payload({"_id": "test-low-frequency", "items": [row]}, "low_frequency",
+                                                product_app.default_mapping("low_frequency"))
+        self.assertEqual(Decimal("12.5"), batch["rows"][0]["weight_kg"])
+        self.assertEqual("2026-08-10", batch["rows"][0]["price_snapshot_at"].isoformat())
 
-    def test_lookup_requires_token(self):
-        response = self.client.post(
-            "/v1/products/lookup",
-            json={"product_no": "P001"},
-        )
-        self.assertEqual(response.status_code, 401)
+    def test_status_requires_reason(self):
+        data = {"operation": "停用商品", "operation_reason": "",
+                "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}
+        with self.assertRaises(product_app.BatchBusinessError):
+            product_app.parse_batch_payload(data, "status", product_app.default_mapping("status"))
 
-    def test_lookup_preflight_is_allowed(self):
-        response = self.client.options(
-            "/v1/products/maintenance-lookup"
-        )
-        self.assertEqual(response.status_code, 204)
+    def test_delete_requires_exact_confirmation_and_checkbox(self):
+        row = {"product_id": 1, "version": 1, "product_no": "P001"}
+        data = {"_id": "test-delete", "delete_reason": "错误测试数据", "confirm_text": "确认永久删除",
+                "risk_confirm": True, "items": [row]}
+        batch = product_app.parse_batch_payload(data, "delete", product_app.default_mapping("delete"))
+        self.assertEqual("错误测试数据", batch["operation_reason"])
+        data["confirm_text"] = "删除"
+        with self.assertRaises(product_app.BatchBusinessError):
+            product_app.parse_batch_payload(data, "delete", product_app.default_mapping("delete"))
 
-    def test_sales_and_maintenance_use_different_scope(self):
-        with patch.object(
-            product_app, "fetch_product", return_value=None
-        ) as fetch, patch.object(
-            product_app.read_engine,
-            "connect",
-        ) as connect:
-            connect.return_value.__enter__.return_value = (
-                MagicMock()
+    def test_batch_requires_source_data_id(self):
+        with self.assertRaisesRegex(product_app.BatchBusinessError, "申请单数据ID不能为空"):
+            product_app.parse_batch_payload(
+                {"items": [create_row()]}, "create", product_app.default_mapping("create")
             )
-            headers = {
-                "Authorization": "Bearer read-token"
-            }
-            self.client.post(
-                "/v1/products/lookup",
-                json={"product_no": "P001"},
-                headers=headers,
-            )
-            self.assertFalse(fetch.call_args.args[2])
-            self.client.post(
-                "/v1/products/maintenance-lookup",
-                json={"product_no": "P001"},
-                headers=headers,
-            )
-            self.assertTrue(fetch.call_args.args[2])
 
-    def test_invalid_webhook_signature_is_rejected(self):
-        timestamp = str(int(time.time()))
-        response = self.client.post(
-            "/v1/webhooks/jdy/products/batch-create"
-            f"?nonce=x&timestamp={timestamp}",
-            data='{"op":"data_create","data":{}}',
-            headers={
-                "X-JDY-Signature": "bad",
-                "X-JDY-DeliverId": "d",
-                "Content-Type": "application/json",
-            },
-        )
-        self.assertEqual(response.status_code, 401)
+    def test_form_mapping_rejects_blank_or_duplicate_widget_ids(self):
+        mapping = product_app.default_mapping("status")
+        mapping["main"]["operation_reason"] = ""
+        with patch.dict(os.environ, {"JDY_STATUS_FORM_MAP": json.dumps(mapping)}):
+            with self.assertRaises(product_app.ConfigurationError):
+                product_app.load_form_mapping("status")
+        mapping = product_app.default_mapping("status")
+        mapping["main"]["operation_reason"] = mapping["main"]["operation"]
+        with patch.dict(os.environ, {"JDY_STATUS_FORM_MAP": json.dumps(mapping)}):
+            with self.assertRaises(product_app.ConfigurationError):
+                product_app.load_form_mapping("status")
 
-    def test_signed_create_route_dispatches_batch(self):
-        os.environ["JDY_CREATE_FORM_MAP"] = json.dumps(
-            create_mapping()
-        )
-        payload = json.dumps(
-            {
-                "op": "data_create",
-                "data": {
-                    "_id": "request-1",
-                    "_widget_items": [
-                        {
-                            "_widget_no": "P001",
-                            "_widget_name": "商品",
-                        }
-                    ],
-                },
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        with patch.object(
-            product_app,
-            "process_batch_event",
-            return_value={
-                "success": True,
-                "duplicate": False,
-                "count": 1,
-                "errors": [],
-            },
-        ), patch.object(
-            product_app, "update_jdy_sync_result"
-        ):
-            response = self.signed_request(
-                "/v1/webhooks/jdy/products/batch-create",
-                payload,
-                "create-secret",
-            )
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(
-            response.get_json()["business_success"]
-        )
+    def test_database_validation_create_checks_composite_key(self):
+        batch = {"action": "create", "operation": "create", "rows": [
+            {"row_no": 1, **create_row(brand="小松")}, {"row_no": 2, **create_row(brand="山推")}
+        ]}
+        errors = product_app.validate_database_state(batch, [current_product(brand="小松")])
+        self.assertEqual(1, len(errors))
+        self.assertIn("第1行", errors[0])
 
-    def test_jdy_result_writeback_updates_only_main_fields(self):
-        os.environ["JDY_API_KEY"] = "api-key"
-        os.environ["JDY_APP_ID"] = "app-id"
-        os.environ["JDY_CREATE_ENTRY_ID"] = "entry-id"
-        os.environ["JDY_CREATE_RESULT_FIELD_MAP"] = json.dumps(
-            {
-                "sync_status": "_widget_status",
-                "success_count": "_widget_count",
-                "error_detail": "_widget_error",
-                "synced_at": "_widget_time",
-                "deliver_id": "_widget_deliver_id",
-            }
-        )
-        with patch.object(
-            product_app.requests, "post"
-        ) as post:
+    def test_database_validation_version_and_product_number(self):
+        batch = {"action": "low_frequency", "operation": "low_frequency", "rows": [
+            {"row_no": 1, "product_id": 1, "product_no": "P999", "version": 1}
+        ]}
+        self.assertIn("不一致", product_app.validate_database_state(batch, [current_product()])[0])
+        batch["rows"][0].update({"product_no": "P001", "version": 2})
+        self.assertIn("重新查询", product_app.validate_database_state(batch, [current_product()])[0])
+
+    def test_status_state_rules(self):
+        batch = {"action": "status", "operation": "deactivate", "rows": [
+            {"row_no": 1, "product_id": 1, "product_no": "P001", "version": 1}
+        ]}
+        self.assertTrue(product_app.validate_database_state(batch, [current_product(status="inactive")]))
+        batch["operation"] = "reactivate"
+        self.assertFalse(product_app.validate_database_state(batch, [current_product(status="inactive")]))
+
+    def test_lookup_payload_zero_one_and_many(self):
+        zero = product_app.lookup_payload([], "P001", False)
+        self.assertEqual(0, zero["match_count"])
+        one = product_app.lookup_payload([current_product()], "P001", False)
+        self.assertEqual("小松", one["data"]["brand"])
+        many = product_app.lookup_payload([current_product(), current_product(2, brand="山推")], "P001", False)
+        self.assertTrue(many["requires_brand"])
+        self.assertEqual(2, len(many["candidates"]))
+        self.assertEqual({}, many["data"])
+
+    def test_sales_route_returns_multiple_brand_candidates(self):
+        with patch.object(product_app, "lookup_rows", return_value=[current_product(), current_product(2, brand="山推")]):
+            response = self.client.post("/v1/products/lookup", json={"product_no": "P001"},
+                                        headers={"Authorization": "Bearer read-token-with-at-least-32-characters"})
+        body = response.get_json()
+        self.assertEqual(2, body["match_count"])
+        self.assertTrue(body["requires_brand"])
+
+    def test_lookup_brand_returns_exact_single_result(self):
+        with patch.object(product_app, "lookup_rows", return_value=[current_product(2, brand="山推")]) as lookup:
+            response = self.client.post("/v1/products/lookup", json={"product_no": "P001", "brand": "山推"},
+                                        headers={"Authorization": "Bearer read-token-with-at-least-32-characters"})
+        self.assertEqual("山推", response.get_json()["data"]["brand"])
+        lookup.assert_called_once_with("P001", "山推", False)
+
+    def test_maintenance_returns_full_record(self):
+        row = current_product()
+        row["photo_ref"] = "object-key"
+        with patch.object(product_app, "lookup_rows", return_value=[row]):
+            response = self.client.post("/v1/products/maintenance-lookup", json={"product_no": "P001"},
+                                        headers={"Authorization": "Bearer read-token-with-at-least-32-characters"})
+        self.assertEqual("object-key", response.get_json()["data"]["photo_ref"])
+
+    def test_lookup_requires_token_and_allows_preflight(self):
+        self.assertEqual(401, self.client.post("/v1/products/lookup", json={"product_no": "P001"}).status_code)
+        self.assertEqual(204, self.client.options("/v1/products/lookup").status_code)
+
+    def test_cache_hit_avoids_database(self):
+        with patch.object(product_app, "cache_get", return_value=[{"product_no": "P001"}]), \
+             patch.object(product_app.read_engine, "connect") as connect:
+            rows = product_app.lookup_rows("P001", None, False)
+        self.assertEqual("P001", rows[0]["product_no"])
+        connect.assert_not_called()
+
+    def test_cache_miss_queries_database_and_populates_cache(self):
+        connection = MagicMock()
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with patch.object(product_app, "cache_get", return_value=None), \
+             patch.object(product_app, "fetch_lookup_rows", return_value=[current_product()]), \
+             patch.object(product_app, "cache_set") as cache_set, \
+             patch.object(product_app.read_engine, "connect", return_value=context):
+            product_app.lookup_rows("P001", None, False)
+        cache_set.assert_called_once()
+
+    def test_redis_failure_is_fail_open(self):
+        client = MagicMock()
+        client.get.side_effect = product_app.RedisError("timeout")
+        with patch.object(product_app, "get_redis_client", return_value=client):
+            self.assertIsNone(product_app.cache_get("sales", "P001", None))
+
+    def test_product_sql_uses_formal_table(self):
+        sql = str(product_app.product_select_statement(False))
+        self.assertIn("product_archive", sql)
+        self.assertNotIn("FROM products", sql)
+        self.assertIn("product_status = 'active'", sql)
+
+    def test_existing_event_returns_original_result(self):
+        row = {"status": "success", "success_count": 1,
+               "result_payload": json.dumps({"success": True, "count": 1, "errors": []}),
+               "callback_completed_at": "2026-08-10"}
+        result = product_app.event_result(row)
+        self.assertTrue(result["duplicate"])
+        self.assertTrue(result["callback_completed"])
+
+    def test_processing_event_is_retryable(self):
+        with self.assertRaises(product_app.InfrastructureError):
+            product_app.event_result({"status": "processing"})
+
+    def test_writeback_only_contains_main_result_fields(self):
+        os.environ.update({
+            "JDY_API_KEY": "api-key", "JDY_APP_ID": "app-id", "JDY_CREATE_ENTRY_ID": "entry-id",
+            "JDY_CREATE_RESULT_FIELD_MAP": json.dumps({
+                "sync_status": "status", "success_count": "count", "error_detail": "error",
+                "synced_at": "time", "deliver_id": "deliver"
+            }),
+        })
+        result = {"success": True, "count": 1, "errors": []}
+        with patch.object(product_app.requests, "post") as post:
             post.return_value.raise_for_status.return_value = None
-            product_app.update_jdy_sync_result(
-                "create",
-                "data-id",
-                "同步失败",
-                0,
-                ["第2行：Product No已存在"],
-                "deliver-id",
-                total_count=200,
-            )
+            product_app.update_jdy_sync_result("create", "data-id", result, "deliver-id", 1)
+        payload = post.call_args.kwargs["json"]
+        self.assertFalse(payload["is_start_trigger"])
+        self.assertEqual({"status", "count", "error", "time", "deliver"}, set(payload["data"]))
 
-        request_json = post.call_args.kwargs["json"]
-        self.assertEqual(
-            request_json["data_id"], "data-id"
-        )
-        self.assertFalse(request_json["is_start_trigger"])
-        self.assertNotIn("_widget_items", request_json["data"])
-        error_value = request_json["data"][
-            "_widget_error"
-        ]["value"]
-        self.assertIn("本批次共200行", error_value)
-        synced_at = request_json["data"][
-            "_widget_time"
-        ]["value"]
-        self.assertRegex(
-            synced_at,
-            r"^\d{4}-\d{2}-\d{2}T"
-            r"\d{2}:\d{2}:\d{2}\.\d{3}Z$",
-        )
-        self.assertEqual(
-            post.call_args.kwargs["headers"]["Authorization"],
-            "Bearer api-key",
-        )
+    def test_result_mapping_rejects_duplicate_widget_ids(self):
+        mapping = {
+            "sync_status": "same", "success_count": "same", "error_detail": "error",
+            "synced_at": "time", "deliver_id": "deliver",
+        }
+        with patch.dict(os.environ, {"JDY_CREATE_RESULT_FIELD_MAP": json.dumps(mapping)}):
+            with self.assertRaises(product_app.ConfigurationError):
+                product_app.result_field_mapping("create")
 
-    def test_jdy_result_writeback_failure_is_retryable(self):
-        os.environ["JDY_API_KEY"] = "api-key"
-        os.environ["JDY_APP_ID"] = "app-id"
-        os.environ["JDY_CREATE_ENTRY_ID"] = "entry-id"
-        os.environ["JDY_CREATE_RESULT_FIELD_MAP"] = json.dumps(
-            {
-                "sync_status": "_widget_status",
-                "success_count": "_widget_count",
-                "error_detail": "_widget_error",
-                "synced_at": "_widget_time",
-                "deliver_id": "_widget_deliver_id",
-            }
-        )
-        with patch.object(
-            product_app.requests, "post"
-        ) as post:
-            post.side_effect = (
-                product_app.requests.RequestException("timeout")
-            )
-            with self.assertRaises(
-                product_app.InfrastructureError
-            ):
-                product_app.update_jdy_sync_result(
-                    "create",
-                    "data-id",
-                    "同步成功",
-                    1,
-                    [],
-                    "deliver-id",
-                    total_count=1,
-                )
-
-    def test_business_failure_returns_200_for_jdy(self):
-        os.environ["JDY_CREATE_FORM_MAP"] = json.dumps(
-            create_mapping()
-        )
-        payload = json.dumps(
-            {
-                "op": "data_create",
-                "data": {
-                    "_id": "request-failed",
-                    "_widget_items": [
-                        {
-                            "_widget_no": "P001",
-                            "_widget_name": "商品",
-                        }
-                    ],
-                },
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        with patch.object(
-            product_app,
-            "process_batch_event",
-            return_value={
-                "success": False,
-                "duplicate": False,
-                "count": 0,
-                "errors": ["第1行：Product No已存在"],
-            },
-        ), patch.object(
-            product_app, "update_jdy_sync_result"
-        ):
-            response = self.signed_request(
-                "/v1/webhooks/jdy/products/batch-create",
-                payload,
-                "create-secret",
-            )
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(
-            response.get_json()["business_success"]
-        )
-
-    def test_rename_and_status_routes_dispatch(self):
+    def test_all_five_signed_routes_dispatch(self):
         cases = [
-            {
-                "path": (
-                    "/v1/webhooks/jdy/products/"
-                    "batch-rename"
-                ),
-                "secret": "rename-secret",
-                "mapping_env": "JDY_RENAME_FORM_MAP",
-                "mapping": rename_mapping(),
-                "data": {
-                    "_id": "rename-request",
-                    "_widget_items": [
-                        {
-                            "_widget_no": "P001",
-                            "_widget_new_name": "新名称",
-                            "_widget_version": 2,
-                        }
-                    ],
-                },
-                "operation": "rename",
-            },
-            {
-                "path": (
-                    "/v1/webhooks/jdy/products/"
-                    "batch-status"
-                ),
-                "secret": "status-secret",
-                "mapping_env": "JDY_STATUS_FORM_MAP",
-                "mapping": status_mapping(),
-                "data": {
-                    "_id": "status-request",
-                    "_widget_operation": "停用商品",
-                    "_widget_reason": "停售",
-                    "_widget_items": [
-                        {
-                            "_widget_no": "P002",
-                            "_widget_version": 4,
-                        }
-                    ],
-                },
-                "operation": "deactivate",
-            },
-            {
-                "path": (
-                    "/v1/webhooks/jdy/products/"
-                    "batch-status"
-                ),
-                "secret": "status-secret",
-                "mapping_env": "JDY_STATUS_FORM_MAP",
-                "mapping": status_mapping(),
-                "data": {
-                    "_id": "reactivate-request",
-                    "_widget_operation": "恢复启用商品",
-                    "_widget_reason": "重新销售",
-                    "_widget_items": [
-                        {
-                            "_widget_no": "P003",
-                            "_widget_version": 5,
-                        }
-                    ],
-                },
-                "operation": "reactivate",
-            },
+            ("create", "/v1/webhooks/jdy/products/batch-create", {"_id": "1", "items": [create_row()]}),
+            ("update", "/v1/webhooks/jdy/products/batch-update", {"_id": "2", "items": [{**create_row(), "product_id": 1, "version": 1}]}),
+            ("status", "/v1/webhooks/jdy/products/batch-status", {"_id": "3", "operation": "停用商品", "operation_reason": "停售", "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
+            ("low_frequency", "/v1/webhooks/jdy/products/batch-low-frequency", {"_id": "4", "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
+            ("delete", "/v1/webhooks/jdy/products/batch-delete", {"_id": "5", "delete_reason": "测试数据", "confirm_text": "确认永久删除", "risk_confirm": True, "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
         ]
-        for case in cases:
-            with self.subTest(path=case["path"]):
-                os.environ[case["mapping_env"]] = json.dumps(
-                    case["mapping"]
-                )
-                payload = json.dumps(
-                    {
-                        "op": "data_create",
-                        "data": case["data"],
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                with patch.object(
-                    product_app,
-                    "process_batch_event",
-                    return_value={
-                        "success": True,
-                        "duplicate": False,
-                        "count": 1,
-                        "errors": [],
-                    },
-                ) as process, patch.object(
-                    product_app, "update_jdy_sync_result"
-                ):
-                    response = self.signed_request(
-                        case["path"],
-                        payload,
-                        case["secret"],
-                        deliver_id=case["operation"],
-                    )
-                self.assertEqual(response.status_code, 200)
-                batch = process.call_args.args[0]
-                self.assertEqual(
-                    batch["operation"], case["operation"]
-                )
+        result = {"success": True, "duplicate": False, "callback_completed": False,
+                  "count": 1, "errors": [], "data": []}
+        with patch.object(product_app, "process_batch_event", return_value=result), \
+             patch.object(product_app, "update_jdy_sync_result"), \
+             patch.object(product_app, "mark_callback_completed"):
+            for index, (form, path, data) in enumerate(cases):
+                response = self.signed_request(path, form, data, f"deliver-{index}")
+                self.assertEqual(200, response.status_code, form)
+                self.assertTrue(response.get_json()["business_success"], form)
 
-    def test_unknown_webhook_event_is_ignored(self):
-        payload = json.dumps(
-            {"op": "data_update", "data": {}},
-            separators=(",", ":"),
-        )
-        with patch.object(
-            product_app, "process_batch_event"
-        ) as process:
+    def test_duplicate_completed_event_skips_callback(self):
+        result = {"success": True, "duplicate": True, "callback_completed": True,
+                  "count": 1, "errors": [], "data": []}
+        data = {"_id": "1", "items": [create_row()]}
+        with patch.object(product_app, "process_batch_event", return_value=result), \
+             patch.object(product_app, "update_jdy_sync_result") as callback:
+            response = self.signed_request("/v1/webhooks/jdy/products/batch-create", "create", data)
+        self.assertEqual(200, response.status_code)
+        callback.assert_not_called()
+
+    def test_business_validation_failure_is_written_back_and_returns_2xx(self):
+        data = {"_id": "bad-application", "items": [create_row(brand="")]}
+        with patch.object(product_app, "update_jdy_sync_result") as callback, \
+             patch.object(product_app, "process_batch_event") as process:
             response = self.signed_request(
-                "/v1/webhooks/jdy/products/batch-create",
-                payload,
-                "create-secret",
+                "/v1/webhooks/jdy/products/batch-create", "create", data, "deliver-invalid"
             )
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.get_json()["ignored"])
+        self.assertEqual(200, response.status_code)
+        self.assertFalse(response.get_json()["business_success"])
         process.assert_not_called()
+        result = callback.call_args.args[2]
+        self.assertFalse(result["success"])
+        self.assertEqual(0, result["count"])
 
-    def test_database_failure_returns_503_for_retry(self):
-        os.environ["JDY_CREATE_FORM_MAP"] = json.dumps(
-            create_mapping()
+    def test_bad_webhook_signature_is_rejected(self):
+        response = self.client.post(
+            f"/v1/webhooks/jdy/products/batch-create?nonce=x&timestamp={int(time.time())}",
+            data="{}", headers={"X-JDY-Signature": "bad", "X-JDY-DeliverId": "d"},
         )
-        payload = json.dumps(
-            {
-                "op": "data_create",
-                "data": {
-                    "_id": "request-error",
-                    "_widget_items": [
-                        {
-                            "_widget_no": "P001",
-                            "_widget_name": "商品",
-                        }
-                    ],
-                },
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        with patch.object(
-            product_app,
-            "process_batch_event",
-            side_effect=product_app.InfrastructureError(
-                "temporary"
-            ),
-        ):
-            response = self.signed_request(
-                "/v1/webhooks/jdy/products/batch-create",
-                payload,
-                "create-secret",
-            )
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(401, response.status_code)
 
 
 if __name__ == "__main__":
