@@ -34,7 +34,7 @@ POST /v1/products/maintenance-lookup
 | 批量新增商品 | `/v1/webhooks/jdy/products/batch-create` | 新建完整日常字段 |
 | 批量修改商品资料 | `/v1/webhooks/jdy/products/batch-update` | 修改除 Product No 外的日常字段 |
 | 批量维护商品状态 | `/v1/webhooks/jdy/products/batch-status` | 停用或恢复启用 |
-| 批量维护低频字段 | `/v1/webhooks/jdy/products/batch-low-frequency` | 公司编码、尺寸、重量、价格快照等 |
+| 批量修改低频字段 | `/v1/webhooks/jdy/products/batch-low-frequency` | 公司编码、尺寸、重量、价格快照等 |
 | 商品永久删除 | `/v1/webhooks/jdy/products/batch-delete` | 经确认后物理删除错误数据 |
 
 每张申请单必须带简道云数据 `_id`，子表为 1～200 行。修改、状态、低频和删除行必须带 `product_id + product_no + version`。Product No 不允许修改。
@@ -101,7 +101,7 @@ sync_status, success_count, error_detail, synced_at, deliver_id
 - 所有 SQL 业务值参数化；字段名只来自程序内固定白名单。
 - 只允许配置的简道云来源跨域访问查询接口。
 - 日志不输出数据库密码、API Key、Bearer Token 或 Webhook Secret。
-- 永久删除要求原因、固定确认文字 `确认永久删除` 和风险勾选，并保存删除前完整快照。
+- 永久删除要求申请原因和单选确认值 `确认永久删除`，并保存删除前完整快照。
 
 ## 9. 部署前验证
 

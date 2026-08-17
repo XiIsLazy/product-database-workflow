@@ -12,7 +12,7 @@
 - 五类批次每张申请 1～200 行，整批成功或整批回滚。
 - MySQL同时承担商品查询、事务写入、幂等事件和逐商品前后快照。
 - 日常停用为软删除；受控永久删除使用独立数据库账号。
-- 本地共发现 48 个测试，其中 41 个通过，7 个需要显式配置临时 MySQL 8 后才运行。
+- 本地共发现 62 个测试，其中 53 个通过，9 个需要显式配置临时 MySQL 8 后才运行。
 
 ## 正式接口
 
@@ -21,10 +21,11 @@
 | 健康检查 | `GET /health` |
 | 销售查询（仅启用） | `POST /v1/products/lookup` |
 | 维护查询（启用和停用） | `POST /v1/products/maintenance-lookup` |
+| 新增组合查重（Product No+品牌） | `POST /v1/products/create-check` |
 | 批量新增 | `POST /v1/webhooks/jdy/products/batch-create` |
 | 批量修改日常资料 | `POST /v1/webhooks/jdy/products/batch-update` |
 | 批量维护状态 | `POST /v1/webhooks/jdy/products/batch-status` |
-| 批量维护低频字段 | `POST /v1/webhooks/jdy/products/batch-low-frequency` |
+| 批量修改低频字段 | `POST /v1/webhooks/jdy/products/batch-low-frequency` |
 | 受控永久删除 | `POST /v1/webhooks/jdy/products/batch-delete` |
 
 ## 关键文件

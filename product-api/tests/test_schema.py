@@ -95,6 +95,14 @@ class ProductionSchemaContractTests(unittest.TestCase):
             self.assertIn("`import_batch_id`", sql)
             self.assertIn("`source_row_no`", sql)
             self.assertIn("`validation_status`", sql)
+            self.assertIn(
+                "key `idx_stg_batch_product_no` (`import_batch_id`, `raw_product_no`)",
+                sql,
+            )
+            self.assertIn(
+                "key `idx_stg_batch_brand_product_no` (`import_batch_id`, `raw_brand`, `raw_product_no`)",
+                sql,
+            )
             self.assertNotRegex(sql, r"create table(?: if not exists)? `?product_media`?")
 
 
@@ -115,7 +123,20 @@ class MigrationAndImportContractTests(unittest.TestCase):
         self.assertIn("regexp_like", sql)
         self.assertIn("uk_product_brand_no", compact(read_sql(API_ROOT / "schema.sql")))
         self.assertIn("is_duplicate_product_no", sql)
-        self.assertIn("group by", sql)
+        self.assertIn("product_category_dictionary", sql)
+        self.assertIn("^[0-9a-z *-]{1,64}$", sql)
+        self.assertNotIn("if((select count(*) from `stg_product_archive_import`", sql)
+
+        promote_sql = sql[sql.index("create procedure `promote_product_archive_import`"):]
+        insert_position = promote_sql.index("insert into `product_archive`")
+        commit_position = promote_sql.index("commit", insert_position)
+        self.assertNotIn("tmp_import_product_no_counts", promote_sql)
+        self.assertIn("0, 'active', 1, 'dms_initial_import', 'dms_initial_import'", promote_sql)
+        self.assertNotIn(
+            "update `product_archive`",
+            promote_sql[:commit_position],
+            "临时快速导入不得重算或更新 product_archive 的重复标记",
+        )
 
 
 if __name__ == "__main__":

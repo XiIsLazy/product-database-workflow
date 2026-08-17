@@ -123,7 +123,7 @@ class MySQLProductionSchemaTests(unittest.TestCase):
             with self.assertRaises(pymysql.err.IntegrityError):
                 cursor.execute(insert_sql, ("品牌甲",))
 
-    def test_import_promotes_atomically_and_marks_duplicate_number(self):
+    def test_import_promotes_atomically_and_initializes_duplicate_flag_to_zero(self):
         batch_id = "integration-valid"
         insert_sql = (
             f"INSERT INTO `{self.database}`.`stg_product_archive_import` "
@@ -138,10 +138,88 @@ class MySQLProductionSchemaTests(unittest.TestCase):
         self.call("promote_product_archive_import", batch_id)
         with self.connection.cursor() as cursor:
             cursor.execute(
-                f"SELECT COUNT(*), MIN(`is_duplicate_product_no`) "
+                f"SELECT COUNT(*), MIN(`is_duplicate_product_no`), "
+                f"MAX(`is_duplicate_product_no`) "
                 f"FROM `{self.database}`.`product_archive` WHERE `product_no`='P-IMPORT-001'"
             )
-            self.assertEqual((2, 1), cursor.fetchone())
+            self.assertEqual((2, 0, 0), cursor.fetchone())
+
+    def test_import_does_not_recalculate_preexisting_different_brand(self):
+        batch_id = "integration-existing-brand"
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"INSERT INTO `{self.database}`.`product_archive` "
+                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_name_zh`,`unit`,"
+                "`is_duplicate_product_no`) "
+                "VALUES ('零件','其他','既有品牌','P-IMPORT-EXISTING','既有商品','件',0)"
+            )
+            cursor.execute(
+                f"INSERT INTO `{self.database}`.`stg_product_archive_import` "
+                "(`import_batch_id`,`source_row_no`,`raw_category_l1`,`raw_category_l2`,"
+                "`raw_brand`,`raw_product_no`,`raw_product_name_zh`,`raw_unit`) "
+                "VALUES (%s,2,'零件','其他','新品牌','P-IMPORT-EXISTING','导入商品','件')",
+                (batch_id,),
+            )
+        self.call("validate_product_archive_import", batch_id)
+        self.call("promote_product_archive_import", batch_id)
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*), MIN(`is_duplicate_product_no`), "
+                f"MAX(`is_duplicate_product_no`) "
+                f"FROM `{self.database}`.`product_archive` "
+                "WHERE `product_no`='P-IMPORT-EXISTING'"
+            )
+            self.assertEqual((2, 0, 0), cursor.fetchone())
+
+    def test_import_failure_rolls_back_all_new_rows(self):
+        batch_id = "integration-preinsert-rollback"
+        trigger_name = "trg_import_preinsert_rollback"
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"INSERT INTO `{self.database}`.`product_archive` "
+                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_name_zh`,`unit`,"
+                "`is_duplicate_product_no`) "
+                "VALUES ('零件','其他','回滚既有品牌','P-IMPORT-ROLLBACK','既有商品','件',0)"
+            )
+            cursor.execute(
+                f"INSERT INTO `{self.database}`.`stg_product_archive_import` "
+                "(`import_batch_id`,`source_row_no`,`raw_category_l1`,`raw_category_l2`,"
+                "`raw_brand`,`raw_product_no`,`raw_product_name_zh`,`raw_unit`) "
+                "VALUES (%s,2,'零件','其他','回滚新品牌','P-IMPORT-ROLLBACK','导入商品','件')",
+                (batch_id,),
+            )
+        self.call("validate_product_archive_import", batch_id)
+
+        try:
+            with self.connection.cursor() as cursor:
+                cursor.execute(
+                    f"CREATE TRIGGER `{self.database}`.`{trigger_name}` "
+                    f"BEFORE INSERT ON `{self.database}`.`product_archive` "
+                    "FOR EACH ROW BEGIN "
+                    "IF NEW.`product_no` = 'P-IMPORT-ROLLBACK' THEN "
+                    "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced import rollback'; "
+                    "END IF; END"
+                )
+            with self.assertRaises(pymysql.MySQLError):
+                self.call("promote_product_archive_import", batch_id)
+        finally:
+            with self.connection.cursor() as cursor:
+                cursor.execute(
+                    f"DROP TRIGGER IF EXISTS `{self.database}`.`{trigger_name}`"
+                )
+
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*), MIN(`is_duplicate_product_no`) "
+                f"FROM `{self.database}`.`product_archive` "
+                "WHERE `product_no`='P-IMPORT-ROLLBACK'"
+            )
+            self.assertEqual((1, 0), cursor.fetchone())
+            cursor.execute(
+                f"SELECT COUNT(*) FROM `{self.database}`.`product_archive` "
+                "WHERE `brand`='回滚新品牌' AND `product_no`='P-IMPORT-ROLLBACK'"
+            )
+            self.assertEqual(0, cursor.fetchone()[0])
 
     def test_invalid_batch_cannot_reach_formal_table(self):
         batch_id = "integration-invalid"

@@ -21,9 +21,10 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
 
 MAX_BATCH_ROWS = int(os.getenv("MAX_BATCH_ROWS", "200"))
-PRODUCT_NO_PATTERN = re.compile(r"^[0-9A-Z._/-]{1,64}$")
+PRODUCT_NO_PATTERN = re.compile(r"^[0-9A-Z *-]{1,64}$")
 STATUS_OPERATIONS = {
     "停用商品": "deactivate",
+    "启用商品": "reactivate",
     "恢复启用商品": "reactivate",
     "deactivate": "deactivate",
     "reactivate": "reactivate",
@@ -178,7 +179,7 @@ def normalize_text(value, label, max_length, required=False):
 def normalize_product_no(value):
     product_no = normalize_text(value, "Product No", 64, True)
     if not PRODUCT_NO_PATTERN.fullmatch(product_no):
-        raise ValueError("Product No只能包含大写字母、数字及-._/，长度1～64")
+        raise ValueError("Product No只能包含大写字母、数字、半角空格、-和*，长度1～64")
     return product_no
 
 
@@ -217,10 +218,14 @@ def normalize_date(value, label):
     if isinstance(value, date):
         return value
     if isinstance(value, str):
+        normalized = value.strip()
         try:
-            return date.fromisoformat(value.strip())
-        except ValueError as exc:
-            raise ValueError(f"{label}必须为YYYY-MM-DD") from exc
+            return date.fromisoformat(normalized)
+        except ValueError:
+            try:
+                return datetime.fromisoformat(normalized.replace("Z", "+00:00")).date()
+            except ValueError as exc:
+                raise ValueError(f"{label}必须为YYYY-MM-DD") from exc
     raise ValueError(f"{label}必须为YYYY-MM-DD")
 
 
@@ -303,7 +308,7 @@ def default_mapping(form_name):
         main = {}
     else:
         row = identity
-        main = {"delete_reason": "delete_reason", "confirm_text": "confirm_text", "risk_confirm": "risk_confirm"}
+        main = {"delete_reason": "delete_reason", "confirm_text": "confirm_text"}
     return {"subform": "items", "main": main, "row": row}
 
 
@@ -383,15 +388,13 @@ def parse_batch_payload(data, form_name, mapping):
         if form_name == "status":
             operation = STATUS_OPERATIONS.get(str(mapped_value(data, main, "operation") or "").strip())
             if not operation:
-                raise BatchBusinessError(["操作类型必须是停用商品或恢复启用商品"])
+                raise BatchBusinessError(["操作类型必须是停用商品或启用商品"])
             reason = normalize_text(mapped_value(data, main, "operation_reason"), "操作原因", 1000, True)
         elif form_name == "delete":
-            reason = normalize_text(mapped_value(data, main, "delete_reason"), "永久删除原因", 1000, True)
+            reason = normalize_text(mapped_value(data, main, "delete_reason"), "申请说明", 1000, True)
             confirm = normalize_text(mapped_value(data, main, "confirm_text"), "确认文字", 32, True)
             if confirm != "确认永久删除":
                 raise BatchBusinessError(["确认文字必须为“确认永久删除”"])
-            if not normalize_bool(mapped_value(data, main, "risk_confirm"), "风险确认"):
-                raise BatchBusinessError(["必须勾选永久删除风险确认"])
     except ValueError as exc:
         raise BatchBusinessError([str(exc)]) from exc
     raw_rows = mapped_value(data, {"items": mapping["subform"]}, "items") or []
@@ -435,34 +438,43 @@ def get_operator(data):
     return str(value)[:128]
 
 
-def product_select_statement(include_inactive, for_update=False, by_ids=False, by_brand=False):
+def product_select_statement(include_inactive, for_update=False, by_ids=False, by_brand=False,
+                             expected_status=None):
     columns = ", ".join(f"`{column}`" for column in PRODUCT_COLUMNS)
     where = "product_id IN :values" if by_ids else "product_no = :product_no"
     brand_filter = " AND brand = :brand" if by_brand and not by_ids else ""
-    status = "" if include_inactive else " AND product_status = 'active'"
+    if expected_status:
+        status = " AND product_status = :expected_status"
+    else:
+        status = "" if include_inactive else " AND product_status = 'active'"
     lock = " FOR UPDATE" if for_update else ""
     sql = f"SELECT {columns} FROM product_archive WHERE {where}{brand_filter}{status} ORDER BY product_no, brand, product_id{lock}"
     statement = text(sql)
     return statement.bindparams(bindparam("values", expanding=True)) if by_ids else statement
 
 
-def fetch_lookup_rows(connection, product_no, brand=None, include_inactive=False):
+def fetch_lookup_rows(connection, product_no, brand=None, include_inactive=False,
+                      expected_status=None):
     parameters = {"product_no": product_no}
     if brand:
         parameters["brand"] = brand
+    if expected_status:
+        parameters["expected_status"] = expected_status
     rows = connection.execute(
-        product_select_statement(include_inactive, by_brand=bool(brand)), parameters
+        product_select_statement(include_inactive, by_brand=bool(brand),
+                                 expected_status=expected_status), parameters
     ).mappings().all()
     return [dict(row) for row in rows]
 
 
-def lookup_rows(product_no, brand, include_inactive):
+def lookup_rows(product_no, brand, include_inactive, expected_status=None):
     with read_engine.connect() as connection:
-        rows = fetch_lookup_rows(connection, product_no, brand, include_inactive)
+        rows = fetch_lookup_rows(connection, product_no, brand, include_inactive,
+                                 expected_status)
     return json_safe(rows)
 
 
-def lookup_payload(rows, product_no, include_inactive):
+def lookup_payload(rows, product_no, include_inactive, brand=None, operation=None):
     count = len(rows)
     candidates = [
         {"brand": row["brand"], "product_name_zh": row["product_name_zh"],
@@ -470,11 +482,27 @@ def lookup_payload(rows, product_no, include_inactive):
         for row in rows
     ] if count > 1 else []
     data = {}
-    if count == 1:
+    if count >= 1:
         fields = PRODUCT_COLUMNS if include_inactive else SALES_FIELDS
         data = {field: rows[0].get(field) for field in fields}
-    return {"found": count > 0, "match_count": count, "requires_brand": count > 1,
-            "candidates": candidates, "data": data, "product_no": product_no}
+    if count == 0:
+        if operation == "停用商品":
+            query_hint = "停用商品操作只能查询当前状态为“已启用”的商品"
+        elif operation == "启用商品":
+            query_hint = "启用商品操作只能查询当前状态为“已停用”的商品"
+        elif brand:
+            query_hint = "品牌错误，请点击零件号，再重新选择候选品牌"
+        else:
+            query_hint = "未找到该商品"
+    elif count == 1:
+        query_hint = "查询成功，已锁定商品"
+    else:
+        candidate_brands = "、".join(dict.fromkeys(row["brand"] for row in rows))
+        query_hint = f"同件号候选品牌：{candidate_brands}"
+    return {"found": count > 0, "match_count": count,
+            "query_validation": 0 if count == 1 else 1,
+            "requires_brand": count > 1, "candidates": candidates, "data": data,
+            "product_no": product_no, "query_hint": query_hint}
 
 
 def fetch_products_for_update(connection, batch):
@@ -845,13 +873,72 @@ def lookup_response(include_inactive):
     try:
         product_no = normalize_product_no(payload.get("product_no"))
         brand = normalize_text(payload.get("brand"), "品牌", 64, False)
-        rows = lookup_rows(product_no, brand, include_inactive)
+        operation = normalize_text(payload.get("operation"), "操作类型", 32, False)
+        expected_status = None
+        if operation:
+            if not include_inactive:
+                raise ValueError("销售查询不支持操作类型参数")
+            normalized_operation = STATUS_OPERATIONS.get(operation)
+            if not normalized_operation:
+                raise ValueError("操作类型必须是停用商品或启用商品")
+            operation = "停用商品" if normalized_operation == "deactivate" else "启用商品"
+            expected_status = "active" if normalized_operation == "deactivate" else "inactive"
+        rows = lookup_rows(product_no, brand, include_inactive, expected_status)
     except ValueError as exc:
-        return json_response(False, str(exc), 400, found=False, match_count=0, data={})
+        error_message = str(exc)
+        if error_message.startswith("Product No只能包含"):
+            query_hint = "Product No格式错误，只能使用数字、大写字母、-、空格或*"
+        elif error_message.startswith("操作类型") or error_message.startswith("销售查询"):
+            query_hint = error_message
+        else:
+            query_hint = error_message
+        # JianDaoYun applies response mappings only to successful HTTP responses.
+        # Treat invalid interactive lookup input as a displayable business result;
+        # signed batch write endpoints continue to reject invalid Product No values.
+        return json_response(False, error_message, 200, found=False, match_count=0,
+                             query_validation=1, data={}, query_hint=query_hint)
     except SQLAlchemyError:
-        return json_response(False, "商品查询服务暂时不可用", 503, found=False, match_count=0, data={})
-    result = lookup_payload(rows, product_no, include_inactive)
+        return json_response(False, "商品查询服务暂时不可用", 503, found=False,
+                             match_count=0, query_validation=1, data={})
+    result = lookup_payload(rows, product_no, include_inactive, brand, operation)
     return json_response(True, "未找到该商品" if not result["found"] else "", **result)
+
+
+def create_check_response():
+    if request.method == "OPTIONS":
+        return "", 204
+    auth = check_read_token()
+    if auth:
+        return auth
+    payload = request.get_json(silent=True) or {}
+    try:
+        product_no = normalize_product_no(payload.get("product_no"))
+        brand = normalize_text(payload.get("brand"), "品牌", 64, True)
+        rows = lookup_rows(product_no, brand, True, None)
+    except ValueError as exc:
+        error_message = str(exc)
+        if error_message.startswith("Product No只能包含"):
+            query_hint = "Product No格式错误，只能使用数字、大写字母、-、空格或*"
+        elif error_message == "Product No不能为空" or error_message == "品牌不能为空":
+            query_hint = "请填写Product No并选择品牌后查重"
+        else:
+            query_hint = error_message
+        return json_response(False, error_message, 200, found=False, exists=False,
+                             match_count=-1, create_validation=1,
+                             checked_product_no="", checked_brand="", data={},
+                             query_hint=query_hint)
+    except SQLAlchemyError:
+        return json_response(False, "商品查重服务暂时不可用", 503, found=False,
+                             exists=False, match_count=-1, create_validation=1,
+                             checked_product_no="", checked_brand="", data={})
+    count = len(rows)
+    exists = count > 0
+    query_hint = ("该Product No与品牌组合已存在，不允许重复新增"
+                  if exists else "该Product No与品牌组合不存在，可以新增")
+    return json_response(True, "", found=exists, exists=exists, match_count=count,
+                         create_validation=1 if exists else 0,
+                         checked_product_no=product_no, checked_brand=brand,
+                         data={}, query_hint=query_hint)
 
 
 @app.route("/v1/products/lookup", methods=["POST", "OPTIONS"])
@@ -862,6 +949,11 @@ def lookup_product():
 @app.route("/v1/products/maintenance-lookup", methods=["POST", "OPTIONS"])
 def maintenance_lookup_product():
     return lookup_response(True)
+
+
+@app.route("/v1/products/create-check", methods=["POST", "OPTIONS"])
+def create_check_product():
+    return create_check_response()
 
 
 @app.post("/v1/webhooks/jdy/products/batch-create")

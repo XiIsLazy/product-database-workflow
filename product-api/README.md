@@ -9,6 +9,7 @@
 | `GET /health` | 检查RDS连接 | Bearer Token |
 | `POST /v1/products/lookup` | 销售合同查询 | 仅 `active` |
 | `POST /v1/products/maintenance-lookup` | 五张维护表查询 | `active`、`inactive` |
+| `POST /v1/products/create-check` | 新增前按Product No+品牌查重 | `active`、`inactive` |
 | `POST /v1/webhooks/jdy/products/batch-create` | 批量新增 | 1～200行 |
 | `POST /v1/webhooks/jdy/products/batch-update` | 批量修改日常资料 | 1～200行 |
 | `POST /v1/webhooks/jdy/products/batch-status` | 停用或恢复 | 1～200行 |
@@ -28,6 +29,7 @@
   "success": true,
   "found": true,
   "match_count": 2,
+  "query_validation": 1,
   "requires_brand": true,
   "candidates": [
     {"brand":"小松","product_name_zh":"商品A","product_status":"active"},
@@ -36,6 +38,14 @@
   "data": {}
 }
 ```
+
+查询响应中的 `query_validation` 供简道云直接回填提交校验字段：精确命中一条时为
+`0`，未找到、尚未选择多品牌或输入错误时为 `1`。不要使用依赖
+`match_count` 自动重算的简道云公式字段。
+
+新增查重响应中的 `create_validation` 供“批量新增商品”直接回填：Product No与品牌
+组合不存在、允许新增时为 `0`；组合已存在、输入不完整、格式错误或查重失败时为
+`1`。新增校验同样应使用普通数字字段，不使用公式字段。
 
 用户选择品牌后再次发送：
 
@@ -48,7 +58,7 @@
 ## 关键保证
 
 - 业务唯一键为 `(brand, product_no)`；同件号不同品牌允许存在。
-- Product No只允许 `0-9A-Z._/-`，保留前导零，不自动改变大小写。
+- Product No只允许数字 `0-9`、大写字母 `A-Z`、半角连字符 `-`、半角空格和星号 `*`，长度1～64；保留前导零，不自动改变大小写，首尾空格在校验前去除。
 - 五类批次均为1～200行，任何一行失败则整批不变更商品。
 - 修改、状态、低频维护和永久删除都校验 `product_id + version + product_no`。
 - 新增、修改和永久删除会在同一事务重算同件号全部记录的重复标记。
@@ -70,6 +80,8 @@ mysql -h <RDS内网地址> -u <管理员> -p < schema.sql
 ```text
 import_product_archive.sql
 ```
+
+首次大批量转正式表采用临时快速导入方案：`is_duplicate_product_no` 固定写入 `0`，不聚合件号、不更新既有正式记录。该字段不参与当前业务判断；表字段和日常新增、资料修改、永久删除后的按件号重算逻辑继续保留。批次校验、唯一键冲突检查、数量核对、整批提交或回滚仍在同一个事务中完成。
 
 `migration_002_product_archive_production.sql` 只用于保留旧测试 `products` 数据的环境。企业空库不要执行该文件。
 

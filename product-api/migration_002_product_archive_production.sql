@@ -79,7 +79,7 @@ BEGIN
        OR NULLIF(TRIM(`m`.`category_l2`), '') IS NULL
        OR NULLIF(TRIM(`m`.`unit`), '') IS NULL
        OR NULLIF(TRIM(`p`.`product_no`), '') IS NULL
-       OR NOT REGEXP_LIKE(TRIM(`p`.`product_no`), '^[0-9A-Z._/-]{1,64}$', 'c')
+       OR NOT REGEXP_LIKE(TRIM(`p`.`product_no`), '^[0-9A-Z *-]{1,64}$', 'c')
        OR NULLIF(TRIM(`p`.`product_name`), '') IS NULL
        OR `p`.`product_status` NOT IN ('active', 'inactive');
 

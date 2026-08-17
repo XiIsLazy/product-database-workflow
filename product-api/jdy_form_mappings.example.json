@@ -121,8 +121,7 @@
       "subform": "_widget_items",
       "main": {
         "delete_reason": "_widget_delete_reason",
-        "confirm_text": "_widget_confirm_text",
-        "risk_confirm": "_widget_risk_confirm"
+        "confirm_text": "_widget_confirm_text"
       },
       "row": {
         "product_id": "_widget_product_id",

@@ -63,9 +63,12 @@ class ProductApiTests(unittest.TestCase):
         )
 
     def test_product_no_preserves_leading_zero_and_rejects_lowercase(self):
-        self.assertEqual("0001/A", product_app.normalize_product_no("0001/A"))
+        self.assertEqual("0001-A * B", product_app.normalize_product_no("0001-A * B"))
         with self.assertRaises(ValueError):
             product_app.normalize_product_no("abc-1")
+        for invalid in ("ABC.1", "ABC/1", "ABC_1"):
+            with self.assertRaises(ValueError):
+                product_app.normalize_product_no(invalid)
 
     def test_create_allows_same_number_for_different_brands(self):
         data = {"_id": "x", "items": [create_row(brand="小松"), create_row(brand="山推")]}
@@ -98,16 +101,25 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual(Decimal("12.5"), batch["rows"][0]["weight_kg"])
         self.assertEqual("2026-08-10", batch["rows"][0]["price_snapshot_at"].isoformat())
 
+    def test_low_frequency_accepts_jdy_iso_datetime_for_price_snapshot_date(self):
+        row = {"product_id": 8, "version": 3, "product_no": "P001",
+               "price_snapshot_at": "2026-08-10T00:00:00.000Z"}
+        batch = product_app.parse_batch_payload(
+            {"_id": "test-low-frequency-iso", "items": [row]},
+            "low_frequency", product_app.default_mapping("low_frequency"),
+        )
+        self.assertEqual("2026-08-10", batch["rows"][0]["price_snapshot_at"].isoformat())
+
     def test_status_requires_reason(self):
         data = {"operation": "停用商品", "operation_reason": "",
                 "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}
         with self.assertRaises(product_app.BatchBusinessError):
             product_app.parse_batch_payload(data, "status", product_app.default_mapping("status"))
 
-    def test_delete_requires_exact_confirmation_and_checkbox(self):
+    def test_delete_requires_exact_confirmation(self):
         row = {"product_id": 1, "version": 1, "product_no": "P001"}
         data = {"_id": "test-delete", "delete_reason": "错误测试数据", "confirm_text": "确认永久删除",
-                "risk_confirm": True, "items": [row]}
+                "items": [row]}
         batch = product_app.parse_batch_payload(data, "delete", product_app.default_mapping("delete"))
         self.assertEqual("错误测试数据", batch["operation_reason"])
         data["confirm_text"] = "删除"
@@ -187,12 +199,22 @@ class ProductApiTests(unittest.TestCase):
     def test_lookup_payload_zero_one_and_many(self):
         zero = product_app.lookup_payload([], "P001", False)
         self.assertEqual(0, zero["match_count"])
+        self.assertEqual(1, zero["query_validation"])
+        self.assertEqual("未找到该商品", zero["query_hint"])
+        wrong_brand = product_app.lookup_payload([], "P001", False, "错误品牌")
+        self.assertEqual(1, wrong_brand["query_validation"])
+        self.assertEqual("品牌错误，请点击零件号，再重新选择候选品牌", wrong_brand["query_hint"])
         one = product_app.lookup_payload([current_product()], "P001", False)
         self.assertEqual("小松", one["data"]["brand"])
+        self.assertEqual(0, one["query_validation"])
+        self.assertEqual("查询成功，已锁定商品", one["query_hint"])
         many = product_app.lookup_payload([current_product(), current_product(2, brand="山推")], "P001", False)
         self.assertTrue(many["requires_brand"])
+        self.assertEqual(1, many["query_validation"])
         self.assertEqual(2, len(many["candidates"]))
-        self.assertEqual({}, many["data"])
+        self.assertEqual("小松", many["data"]["brand"])
+        self.assertEqual(1, many["data"]["product_id"])
+        self.assertEqual("同件号候选品牌：小松、山推", many["query_hint"])
 
     def test_sales_route_returns_multiple_brand_candidates(self):
         with patch.object(product_app, "lookup_rows", return_value=[current_product(), current_product(2, brand="山推")]):
@@ -200,14 +222,159 @@ class ProductApiTests(unittest.TestCase):
                                         headers={"Authorization": "Bearer read-token-with-at-least-32-characters"})
         body = response.get_json()
         self.assertEqual(2, body["match_count"])
+        self.assertEqual(1, body["query_validation"])
         self.assertTrue(body["requires_brand"])
+        self.assertEqual("小松", body["data"]["brand"])
 
     def test_lookup_brand_returns_exact_single_result(self):
         with patch.object(product_app, "lookup_rows", return_value=[current_product(2, brand="山推")]) as lookup:
             response = self.client.post("/v1/products/lookup", json={"product_no": "P001", "brand": "山推"},
                                         headers={"Authorization": "Bearer read-token-with-at-least-32-characters"})
-        self.assertEqual("山推", response.get_json()["data"]["brand"])
-        lookup.assert_called_once_with("P001", "山推", False)
+        body = response.get_json()
+        self.assertEqual("山推", body["data"]["brand"])
+        self.assertEqual(0, body["query_validation"])
+        lookup.assert_called_once_with("P001", "山推", False, None)
+
+    def test_lookup_wrong_brand_returns_specific_hint(self):
+        with patch.object(product_app, "lookup_rows", return_value=[]):
+            response = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "brand": "错误品牌"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertEqual(0, body["match_count"])
+        self.assertEqual(1, body["query_validation"])
+        self.assertEqual("品牌错误，请点击零件号，再重新选择候选品牌", body["query_hint"])
+
+    def test_create_check_allows_missing_composite_key(self):
+        with patch.object(product_app, "lookup_rows", return_value=[]) as lookup:
+            response = self.client.post(
+                "/v1/products/create-check",
+                json={"product_no": "P001", "brand": "新品牌"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertEqual(200, response.status_code)
+        self.assertTrue(body["success"])
+        self.assertFalse(body["exists"])
+        self.assertEqual(0, body["match_count"])
+        self.assertEqual(0, body["create_validation"])
+        self.assertEqual("P001", body["checked_product_no"])
+        self.assertEqual("新品牌", body["checked_brand"])
+        self.assertEqual("该Product No与品牌组合不存在，可以新增", body["query_hint"])
+        lookup.assert_called_once_with("P001", "新品牌", True, None)
+
+    def test_create_check_rejects_existing_composite_key_in_any_status(self):
+        with patch.object(product_app, "lookup_rows",
+                          return_value=[current_product(status="inactive")]) as lookup:
+            response = self.client.post(
+                "/v1/products/create-check",
+                json={"product_no": "P001", "brand": "小松"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertTrue(body["exists"])
+        self.assertEqual(1, body["match_count"])
+        self.assertEqual(1, body["create_validation"])
+        self.assertEqual("该Product No与品牌组合已存在，不允许重复新增", body["query_hint"])
+        lookup.assert_called_once_with("P001", "小松", True, None)
+
+    def test_create_check_incomplete_or_invalid_input_is_displayable(self):
+        headers = {"Authorization": "Bearer read-token-with-at-least-32-characters"}
+        incomplete = self.client.post(
+            "/v1/products/create-check", json={"product_no": "P001", "brand": ""},
+            headers=headers,
+        ).get_json()
+        invalid = self.client.post(
+            "/v1/products/create-check", json={"product_no": "p001", "brand": "小松"},
+            headers=headers,
+        ).get_json()
+        self.assertEqual(-1, incomplete["match_count"])
+        self.assertEqual(1, incomplete["create_validation"])
+        self.assertEqual("请填写Product No并选择品牌后查重", incomplete["query_hint"])
+        self.assertEqual(-1, invalid["match_count"])
+        self.assertEqual(1, invalid["create_validation"])
+        self.assertEqual("Product No格式错误，只能使用数字、大写字母、-、空格或*",
+                         invalid["query_hint"])
+
+    def test_status_lookup_filters_by_operation(self):
+        with patch.object(product_app, "lookup_rows", return_value=[current_product()]) as lookup:
+            response = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "operation": "停用商品"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        self.assertEqual("active", response.get_json()["data"]["product_status"])
+        lookup.assert_called_once_with("P001", None, True, "active")
+
+        with patch.object(product_app, "lookup_rows", return_value=[current_product(status="inactive")]) as lookup:
+            response = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "operation": "启用商品"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        self.assertEqual("inactive", response.get_json()["data"]["product_status"])
+        lookup.assert_called_once_with("P001", None, True, "inactive")
+
+    def test_status_lookup_accepts_legacy_reactivate_operation(self):
+        with patch.object(product_app, "lookup_rows", return_value=[current_product(status="inactive")]) as lookup:
+            response = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "operation": "恢复启用商品"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("inactive", response.get_json()["data"]["product_status"])
+        lookup.assert_called_once_with("P001", None, True, "inactive")
+
+    def test_status_lookup_wrong_current_state_returns_specific_hint(self):
+        with patch.object(product_app, "lookup_rows", return_value=[]):
+            deactivate = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "operation": "停用商品"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            ).get_json()
+            reactivate = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "operation": "启用商品"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            ).get_json()
+        self.assertEqual("停用商品操作只能查询当前状态为“已启用”的商品", deactivate["query_hint"])
+        self.assertEqual("启用商品操作只能查询当前状态为“已停用”的商品", reactivate["query_hint"])
+
+    def test_status_lookup_prioritizes_operation_hint_over_brand_hint(self):
+        with patch.object(product_app, "lookup_rows", return_value=[]):
+            body = self.client.post(
+                "/v1/products/maintenance-lookup",
+                json={"product_no": "P001", "brand": "测试品牌", "operation": "停用商品"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            ).get_json()
+        self.assertEqual("停用商品操作只能查询当前状态为“已启用”的商品", body["query_hint"])
+
+    def test_status_lookup_rejects_invalid_operation_as_displayable_result(self):
+        response = self.client.post(
+            "/v1/products/maintenance-lookup",
+            json={"product_no": "P001", "operation": "修改商品"},
+            headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+        )
+        body = response.get_json()
+        self.assertEqual(200, response.status_code)
+        self.assertFalse(body["success"])
+        self.assertEqual("操作类型必须是停用商品或启用商品", body["query_hint"])
+
+    def test_lookup_invalid_product_no_returns_query_hint(self):
+        response = self.client.post(
+            "/v1/products/maintenance-lookup",
+            json={"product_no": "azaa"},
+            headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+        )
+        body = response.get_json()
+        self.assertEqual(200, response.status_code)
+        self.assertFalse(body["success"])
+        self.assertEqual(0, body["match_count"])
+        self.assertEqual(1, body["query_validation"])
+        self.assertEqual("Product No格式错误，只能使用数字、大写字母、-、空格或*", body["query_hint"])
 
     def test_maintenance_returns_full_record(self):
         row = current_product()
@@ -241,7 +408,7 @@ class ProductApiTests(unittest.TestCase):
              patch.object(product_app.read_engine, "connect", return_value=context):
             rows = product_app.lookup_rows("P001", None, False)
         self.assertEqual("P001", rows[0]["product_no"])
-        fetch.assert_called_once_with(connection, "P001", None, False)
+        fetch.assert_called_once_with(connection, "P001", None, False, None)
 
     def test_product_sql_uses_formal_table(self):
         sql = str(product_app.product_select_statement(False))
@@ -253,6 +420,10 @@ class ProductApiTests(unittest.TestCase):
         sql = str(product_app.product_select_statement(False, by_brand=True))
         self.assertIn("brand = :brand", sql)
         self.assertIn("product_no = :product_no", sql)
+
+    def test_status_lookup_sql_filters_expected_status(self):
+        sql = str(product_app.product_select_statement(True, expected_status="active"))
+        self.assertIn("product_status = :expected_status", sql)
 
     def test_existing_event_returns_original_result(self):
         row = {"status": "success", "success_count": 1,
@@ -297,7 +468,7 @@ class ProductApiTests(unittest.TestCase):
             ("update", "/v1/webhooks/jdy/products/batch-update", {"_id": "2", "items": [{**create_row(), "product_id": 1, "version": 1}]}),
             ("status", "/v1/webhooks/jdy/products/batch-status", {"_id": "3", "operation": "停用商品", "operation_reason": "停售", "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
             ("low_frequency", "/v1/webhooks/jdy/products/batch-low-frequency", {"_id": "4", "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
-            ("delete", "/v1/webhooks/jdy/products/batch-delete", {"_id": "5", "delete_reason": "测试数据", "confirm_text": "确认永久删除", "risk_confirm": True, "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
+            ("delete", "/v1/webhooks/jdy/products/batch-delete", {"_id": "5", "delete_reason": "测试数据", "confirm_text": "确认永久删除", "items": [{"product_id": 1, "version": 1, "product_no": "P001"}]}),
         ]
         result = {"success": True, "duplicate": False, "callback_completed": False,
                   "count": 1, "errors": [], "data": []}

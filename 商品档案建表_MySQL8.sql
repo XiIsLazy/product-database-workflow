@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS `stg_product_archive_import` (
     PRIMARY KEY (`staging_id`),
     UNIQUE KEY `uk_stg_batch_row` (`import_batch_id`, `source_row_no`),
     KEY `idx_stg_batch_status` (`import_batch_id`, `validation_status`),
+    KEY `idx_stg_batch_product_no` (`import_batch_id`, `raw_product_no`),
+    KEY `idx_stg_batch_brand_product_no` (`import_batch_id`, `raw_brand`, `raw_product_no`),
     KEY `idx_stg_brand_product_no` (`raw_brand`, `raw_product_no`),
     CONSTRAINT `chk_stg_validation_status`
       CHECK (`validation_status` IN ('PENDING', 'VALID', 'INVALID'))
