@@ -32,6 +32,7 @@
 
 - [`正式部署操作手册.md`](正式部署操作手册.md)：从 RDS 建库、账号授权、FC、简道云到验收和回退的实际操作顺序。
 - [`正式部署逐屏操作手册.md`](正式部署逐屏操作手册.md)：面向实际操作者的逐屏点击、填写值、预期结果和排错说明。
+- [`FC工作日定时弹性策略操作手册.md`](FC工作日定时弹性策略操作手册.md)：销售与采购查询在工作日预热、下班归零的 FC 弹性策略、验收和回退说明。
 - [`商品档案建表_MySQL8.sql`](商品档案建表_MySQL8.sql)：完整正式数据库结构副本。
 - [`product-api/schema.sql`](product-api/schema.sql)：企业空库应执行的正式建表脚本。
 - [`product-api/import_product_archive.sql`](product-api/import_product_archive.sql)：DMS 暂存数据校验和事务化转正式表。
