@@ -8,6 +8,9 @@
 
 - 正式表：`product_archive`；内部主键 `product_id`；业务唯一键 `(brand, product_no)`。
 - 同一 Product No 可以对应不同品牌；多品牌时销售查询先返回候选品牌，再按品牌精确查询。
+- 销售合同中，普通公司使用独立的`FC查询零件号`作为查询输入；字段变化时自动调用FC，并将结果回填到原`Product No.`及商品资料字段，不设置查询按钮，也不向FC传递公司过滤条件。
+- 销售查询先删除双方全部空白字符做精确匹配；精确未命中时按连字符及前后缀1～2位差异返回最多3个受控候选，候选不自动回填，品牌不参与过滤或排序。
+- 成都天成智为新能源有限公司和重庆恒飞医疗器械有限公司继续使用原`选择商品`；通过简道云字段显隐完成分流，不由FC判断公司。
 - 一个 FC Web 函数提供健康检查、两个查询接口和五个简道云 Webhook。
 - 五类批次每张申请 1～200 行，整批成功或整批回滚。
 - MySQL同时承担商品查询、事务写入、幂等事件和逐商品前后快照。
@@ -36,6 +39,10 @@
 - [`商品档案建表_MySQL8.sql`](商品档案建表_MySQL8.sql)：完整正式数据库结构副本。
 - [`product-api/schema.sql`](product-api/schema.sql)：企业空库应执行的正式建表脚本。
 - [`product-api/import_product_archive.sql`](product-api/import_product_archive.sql)：DMS 暂存数据校验和事务化转正式表。
+- [`product-api/migration_003_product_lookup_search_keys.sql`](product-api/migration_003_product_lookup_search_keys.sql)：既有数据库增加销售查询内部检索值和索引。
+- [`阿里云DMS执行migration003操作手册.md`](阿里云DMS执行migration003操作手册.md)：正式库通过DMS一键执行迁移、验收和失败处理。
+- [`4.3销售合同_测试_精确匹配配置手册.md`](4.3销售合同_测试_精确匹配配置手册.md)：测试表单仅启用精确查询时的字段、事件、显隐、校验和测试步骤。
+- [`docs/plans/2026-09-18-sales-contract-query-mode-switch-design.md`](docs/plans/2026-09-18-sales-contract-query-mode-switch-design.md)：正式销售合同新旧查询切换操作步骤，含两条前端事件的具体配置；本次不执行migration003或部署新版FC。
 - [`product-api/migration_002_product_archive_production.sql`](product-api/migration_002_product_archive_production.sql)：仅供保留旧测试库时参考，企业空库不执行。
 - [`product-api/app.py`](product-api/app.py)：FC 正式运行代码。
 - [`product-api/.env.example`](product-api/.env.example)：全部FC环境变量模板。

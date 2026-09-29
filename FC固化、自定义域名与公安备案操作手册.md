@@ -57,6 +57,17 @@
 6. 变更期间保留原FC公网地址和原简道云配置记录，直到自定义域名完成观察。
 7. 公安备案是网站/国际联网备案，不等同于网络安全等级保护备案。
 
+### 请求示例约定（Apifox）
+
+本项目的人工接口验证和后续文档中的请求示例，默认使用Apifox，不再以`curl`作为主要操作方式。阿里云控制台检查、DNS检查和浏览器证书检查仍按对应步骤执行。
+
+1. 在Apifox创建仅自己可见的环境，例如“商品档案-生产验收”。
+2. 创建环境变量`base_url`，切换前填写原FC公网地址，绑定完成后改为`https://api.pehoz.com`；地址末尾不要带`/`。
+3. 创建私密或本地变量`read_api_token`，值从公司密码管理器临时读取。不要把真实Token保存到共享环境、示例值、文档、截图或导出的Apifox项目中。
+4. 需要应用鉴权的请求，在“Auth”中选择“Bearer Token”，填写`{{read_api_token}}`。
+5. JSON请求在“Body”中选择“JSON”，由Apifox设置`Content-Type: application/json`。
+6. 每次验收保存HTTP状态码、关键响应字段、响应头中的请求ID和FC版本信息；保存记录前遮盖Token和业务敏感数据。
+
 ## 四、变更记录表
 
 开始前在公司密码管理器或受控运维记录中填写，不要把密钥填入本文件。
@@ -106,23 +117,27 @@
    - 使用一个不存在件号确认返回0条；
    - 查看FC日志没有新增5xx、数据库连接错误或密钥输出。
 
-健康检查示例：
+Apifox健康检查：
 
-```bash
-curl -i \
-  -H "Authorization: Bearer <从密码管理器临时读取>" \
-  "https://<原FC公网地址>/health"
+1. 将当前环境的`base_url`设为原FC公网地址。
+2. 新建HTTP请求，方法选择`GET`，地址填写`{{base_url}}/health`。
+3. 在“Auth”中选择“Bearer Token”，填写`{{read_api_token}}`。
+4. 发送请求，核对HTTP状态码、数据库连接状态、请求ID和响应头；响应不得暴露数据库地址或凭据。
+
+Apifox唯一件号查询：
+
+1. 新建HTTP请求，方法选择`POST`，地址填写`{{base_url}}/v1/products/lookup`。
+2. 使用与健康检查相同的Bearer Token鉴权。
+3. 在“Body”→“JSON”中填写：
+
+```json
+{
+  "product_no": "<正式已知唯一件号>"
+}
 ```
 
-唯一件号查询示例：
-
-```bash
-curl -i \
-  -H "Authorization: Bearer <从密码管理器临时读取>" \
-  -H "Content-Type: application/json" \
-  -d '{"product_no":"<正式已知唯一件号>"}' \
-  "https://<原FC公网地址>/v1/products/lookup"
-```
+4. 发送后确认只返回预期的唯一启用商品，不包含停用记录或无关商品。
+5. 复制该请求，将`product_no`改为一个确认不存在的测试值，验证返回0条。
 
 #### A1放行条件
 
@@ -203,8 +218,8 @@ production baseline <实际执行日期YYYY-MM-DD>; verified product_archive wor
 
 ### A5. 验证production
 
-1. 使用A1相同的原FC公网地址重新执行`/health`、0条和唯一命中查询。
-2. 检查响应头中的`x-fc-invocation-function-version`；应显示A2发布的数字版本，而不是`LATEST`。
+1. 在Apifox中保持A1使用的`base_url`和请求不变，重新执行`/health`、0条和唯一命中查询。
+2. 在Apifox“响应头”中检查`x-fc-invocation-function-version`；应显示A2发布的数字版本，而不是`LATEST`。
 3. 查看FC日志，确认请求的qualifier或版本信息对应`production`及其主版本。
 4. 观察5～10分钟，确认没有5xx、超时和RDS连接异常。
 
@@ -311,29 +326,20 @@ dig +short CNAME api.pehoz.com
 7. 检查跨域预检`OPTIONS`返回允许的Origin、方法和Header。
 8. 检查响应头或FC日志，确认实际执行`production`指向的版本。
 
-健康检查：
+Apifox验证方式：
 
-```bash
-curl -i \
-  -H "Authorization: Bearer <从密码管理器临时读取>" \
-  "https://api.pehoz.com/health"
-```
-
-HTTPS跳转：
-
-```bash
-curl -I "http://api.pehoz.com/health"
-```
-
-跨域预检示例：
-
-```bash
-curl -i -X OPTIONS \
-  -H "Origin: <销售合同页面实际Origin>" \
-  -H "Access-Control-Request-Method: POST" \
-  -H "Access-Control-Request-Headers: authorization,content-type" \
-  "https://api.pehoz.com/v1/products/lookup"
-```
+1. 将当前环境的`base_url`改为`https://api.pehoz.com`，重新运行A1保存的健康检查和商品查询请求。
+2. 新建未鉴权的`GET {{base_url}}/health`请求，确认应用拒绝访问且不返回数据库信息。
+3. 验证HTTPS跳转时，新建`GET http://api.pehoz.com/health`请求，并在该请求设置中临时关闭“自动跟随重定向”；确认返回重定向状态码，且`Location`响应头指向`https://api.pehoz.com/health`。完成后恢复原设置。
+4. 验证跨域预检时，新建HTTP请求：
+   - 方法：`OPTIONS`；
+   - 地址：`{{base_url}}/v1/products/lookup`；
+   - 不添加Bearer Token；
+   - Header `Origin`：`https://www.jiandaoyun.com`（Origin不带路径和末尾斜杠）；
+   - Header `Access-Control-Request-Method`：`POST`；
+   - Header `Access-Control-Request-Headers`：`authorization,content-type`。
+5. 发送预检请求，在Apifox响应头中确认`Access-Control-Allow-Origin`为`https://www.jiandaoyun.com`，并确认允许的方法和Header与正式销售合同页面一致。
+6. 在Apifox响应头中检查FC数字版本和请求ID，并结合FC日志确认请求由`production`处理。
 
 #### B阶段完成标准
 
@@ -402,23 +408,25 @@ https://api.pehoz.com/v1/webhooks/jdy/products/batch-delete
 
 ### C3. 切换销售合同查询
 
-1. 备份销售合同原前端事件。
-2. 将查询基地址替换为：
+1. 复制整个正式应用作为配置备份，并单独导出`4.3销售合同`数据。
+2. 在商品明细新增`FC查询零件号`；普通公司由该字段变化自动查询，不设置查询按钮，FC结果回填原`Product No.`及商品资料字段。
+3. 两家公司继续使用原`选择商品`；公司仅控制简道云字段显隐，不传给FC，也不在FC做公司过滤。
+4. 将查询基地址替换为：
 
 ```text
 https://api.pehoz.com
 ```
 
-3. 不改变接口路径、请求体、Bearer Token来源或迟到响应保护逻辑。
-4. 用正式数据完成：
+5. 保持接口路径和Bearer Token来源不变；请求体中的`product_no`改取当前行`FC查询零件号`，并保留迟到响应和提交校验保护。
+6. 用正式数据完成：
    - 不存在件号；
    - 唯一启用件号；
    - 多品牌件号及品牌二次查询；
-   - 两家特殊公司继续使用简道云商品档案的显隐逻辑。
-5. 先向小范围用户开放，观察30～60分钟。
-6. 观察期内无持续错误后再全量开放。
+   - 两家公司继续使用原`选择商品`且不会调用FC。
+7. 先向小范围用户开放，观察30～60分钟。
+8. 观察期内无持续错误后再全量开放。
 
-`CORS_ALLOW_ORIGIN`应填写销售合同页面的实际Origin，而不是`api.pehoz.com`。只有销售合同页面Origin发生变化时才需要调整。
+`CORS_ALLOW_ORIGIN`应填写`https://www.jiandaoyun.com`（不带路径和末尾斜杠），而不是`api.pehoz.com`。只有销售合同页面Origin发生变化时才需要调整。
 
 ### C阶段回退
 

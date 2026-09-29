@@ -1,0 +1,3 @@
+interface:
+  display_name: "销售零件号换版"
+  short_description: "按原始件号和品质转换新版件号"

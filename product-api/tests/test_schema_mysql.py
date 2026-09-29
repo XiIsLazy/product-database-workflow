@@ -108,20 +108,50 @@ class MySQLProductionSchemaTests(unittest.TestCase):
             )
             self.assertEqual(["brand", "product_no"], [row[0] for row in cursor.fetchall()])
 
+            cursor.execute(
+                "SELECT DISTINCT index_name FROM information_schema.statistics "
+                "WHERE table_schema=%s AND table_name='product_archive' "
+                "AND index_name LIKE 'idx_product_lookup_%%'",
+                (self.database,),
+            )
+            self.assertEqual({
+                "idx_product_lookup_compact", "idx_product_lookup_no_hyphen",
+                "idx_product_lookup_reverse", "idx_product_lookup_inner",
+            }, {row[0] for row in cursor.fetchall()})
+
             cursor.execute(f"SELECT COUNT(*) FROM `{self.database}`.`product_category_dictionary`")
             self.assertEqual(14, cursor.fetchone()[0])
 
     def test_composite_unique_key_allows_same_number_across_brands(self):
         insert_sql = (
             f"INSERT INTO `{self.database}`.`product_archive` "
-            "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_name_zh`,`unit`) "
-            "VALUES ('零件','其他',%s,'P-UNIQUE-001','测试商品','件')"
+            "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_no_compact`,"
+            "`product_no_no_hyphen`,`product_no_reverse`,`product_no_inner`,`product_name_zh`,`unit`) "
+            "VALUES ('零件','其他',%s,'P-UNIQUE-001','P-UNIQUE-001','PUNIQUE001',"
+            "'100-EUQINU-P','-UNIQUE-00','测试商品','件')"
         )
         with self.connection.cursor() as cursor:
             cursor.execute(insert_sql, ("品牌甲",))
             cursor.execute(insert_sql, ("品牌乙",))
             with self.assertRaises(pymysql.err.IntegrityError):
                 cursor.execute(insert_sql, ("品牌甲",))
+
+    def test_lookup_key_triggers_override_incorrect_internal_values(self):
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"INSERT INTO `{self.database}`.`product_archive` "
+                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_no_compact`,"
+                "`product_no_no_hyphen`,`product_no_reverse`,`product_no_inner`,"
+                "`product_name_zh`,`unit`) VALUES "
+                "('零件','其他','触发器测试','S 108-B','错误','错误','错误','错误','测试商品','件')"
+            )
+            cursor.execute(
+                f"SELECT `product_no_compact`,`product_no_no_hyphen`,"
+                f"`product_no_reverse`,`product_no_inner` "
+                f"FROM `{self.database}`.`product_archive` "
+                "WHERE `brand`='触发器测试' AND `product_no`='S 108-B'"
+            )
+            self.assertEqual(("S108-B", "S108B", "B-801S", "108-"), cursor.fetchone())
 
     def test_import_promotes_atomically_and_initializes_duplicate_flag_to_zero(self):
         batch_id = "integration-valid"
@@ -143,15 +173,27 @@ class MySQLProductionSchemaTests(unittest.TestCase):
                 f"FROM `{self.database}`.`product_archive` WHERE `product_no`='P-IMPORT-001'"
             )
             self.assertEqual((2, 0, 0), cursor.fetchone())
+            cursor.execute(
+                f"SELECT `product_no_compact`,`product_no_no_hyphen`,"
+                f"`product_no_reverse`,`product_no_inner` "
+                f"FROM `{self.database}`.`product_archive` "
+                "WHERE `product_no`='P-IMPORT-001' LIMIT 1"
+            )
+            self.assertEqual(
+                ("P-IMPORT-001", "PIMPORT001", "100-TROPMI-P", "-IMPORT-00"),
+                cursor.fetchone(),
+            )
 
     def test_import_does_not_recalculate_preexisting_different_brand(self):
         batch_id = "integration-existing-brand"
         with self.connection.cursor() as cursor:
             cursor.execute(
                 f"INSERT INTO `{self.database}`.`product_archive` "
-                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_name_zh`,`unit`,"
+                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_no_compact`,"
+                "`product_no_no_hyphen`,`product_no_reverse`,`product_no_inner`,`product_name_zh`,`unit`,"
                 "`is_duplicate_product_no`) "
-                "VALUES ('零件','其他','既有品牌','P-IMPORT-EXISTING','既有商品','件',0)"
+                "VALUES ('零件','其他','既有品牌','P-IMPORT-EXISTING','P-IMPORT-EXISTING',"
+                "'PIMPORTEXISTING','GNITSIXE-TROPMI-P','-IMPORT-EXISTIN','既有商品','件',0)"
             )
             cursor.execute(
                 f"INSERT INTO `{self.database}`.`stg_product_archive_import` "
@@ -177,9 +219,11 @@ class MySQLProductionSchemaTests(unittest.TestCase):
         with self.connection.cursor() as cursor:
             cursor.execute(
                 f"INSERT INTO `{self.database}`.`product_archive` "
-                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_name_zh`,`unit`,"
+                "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_no_compact`,"
+                "`product_no_no_hyphen`,`product_no_reverse`,`product_no_inner`,`product_name_zh`,`unit`,"
                 "`is_duplicate_product_no`) "
-                "VALUES ('零件','其他','回滚既有品牌','P-IMPORT-ROLLBACK','既有商品','件',0)"
+                "VALUES ('零件','其他','回滚既有品牌','P-IMPORT-ROLLBACK','P-IMPORT-ROLLBACK',"
+                "'PIMPORTROLLBACK','KCABLLOR-TROPMI-P','-IMPORT-ROLLBAC','既有商品','件',0)"
             )
             cursor.execute(
                 f"INSERT INTO `{self.database}`.`stg_product_archive_import` "

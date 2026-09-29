@@ -64,9 +64,11 @@ class ProductApiTests(unittest.TestCase):
 
     def test_product_no_preserves_leading_zero_and_rejects_lowercase(self):
         self.assertEqual("0001-A * B", product_app.normalize_product_no("0001-A * B"))
+        self.assertEqual("NTA855-D(M)", product_app.normalize_product_no("NTA855-D(M)"))
+        self.assertEqual("B3.9CMII64G", product_app.normalize_product_no("B3.9CMII64G"))
         with self.assertRaises(ValueError):
             product_app.normalize_product_no("abc-1")
-        for invalid in ("ABC.1", "ABC/1", "ABC_1"):
+        for invalid in ("ABC/1", "ABC_1"):
             with self.assertRaises(ValueError):
                 product_app.normalize_product_no(invalid)
 
@@ -216,6 +218,156 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual(1, many["data"]["product_id"])
         self.assertEqual("同件号候选品牌：小松、山推", many["query_hint"])
 
+    def test_batch_lookup_accepts_parallel_arrays_and_rows(self):
+        arrays = product_app.parse_batch_lookup_request({
+            "product_nos": ["P001", "P002"], "brands": [None, "山推"],
+        })
+        self.assertEqual([
+            {"product_no": "P001", "brand": None},
+            {"product_no": "P002", "brand": "山推"},
+        ], arrays)
+        rows = product_app.parse_batch_lookup_request({
+            "rows": [{"product_no": "P003", "brand": "小松"}],
+        })
+        self.assertEqual([{"product_no": "P003", "brand": "小松"}], rows)
+
+    def test_batch_lookup_rejects_misaligned_or_oversized_arrays(self):
+        with self.assertRaisesRegex(ValueError, "行数必须一致"):
+            product_app.parse_batch_lookup_request({
+                "product_nos": ["P001", "P002"], "brands": [None],
+            })
+        with self.assertRaisesRegex(ValueError, "一次最多"):
+            product_app.parse_batch_lookup_request({
+                "product_nos": [f"P{i:03}" for i in range(201)],
+            })
+
+    def test_batch_lookup_results_preserve_order_and_never_autofill_many(self):
+        request_rows = product_app.normalize_batch_lookup_rows([
+            {"product_no": "P002", "brand": None},
+            {"product_no": "P001", "brand": None},
+            {"product_no": "P002", "brand": "山推"},
+            {"product_no": "P999", "brand": None},
+        ])
+        database_rows = [
+            current_product(1, "P001", "小松"),
+            current_product(2, "P002", "小松"),
+            current_product(3, "P002", "山推"),
+        ]
+        results = product_app.batch_lookup_result_rows(request_rows, database_rows)
+        self.assertEqual(["P002", "P001", "P002", "P999"],
+                         [row["query_product_no"] for row in results])
+        self.assertEqual(2, results[0]["match_count"])
+        self.assertTrue(results[0]["requires_brand"])
+        self.assertIsNone(results[0]["product_id"])
+        self.assertEqual(0, results[1]["query_validation"])
+        self.assertEqual(1, results[1]["product_id"])
+        self.assertEqual(0, results[2]["query_validation"])
+        self.assertEqual(3, results[2]["product_id"])
+        self.assertEqual("未找到该商品", results[3]["query_hint"])
+
+    def test_batch_lookup_route_returns_equal_length_rows_in_input_order(self):
+        database_rows = [
+            current_product(1, "P001", "小松"),
+            current_product(2, "P002", "小松"),
+        ]
+        with patch.object(product_app, "batch_lookup_rows", return_value=database_rows) as lookup:
+            response = self.client.post(
+                "/v1/products/batch-lookup",
+                json={"product_nos": ["P002", "P001", "P002"]},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(3, body["row_count"])
+        self.assertEqual(["P002", "P001", "P002"],
+                         [row["query_product_no"] for row in body["rows"]])
+        lookup.assert_called_once_with(["P002", "P001", "P002"])
+
+    def test_batch_lookup_invalid_row_is_displayable_and_skips_database_value(self):
+        with patch.object(product_app, "batch_lookup_rows", return_value=[]) as lookup:
+            response = self.client.post(
+                "/v1/products/batch-lookup",
+                json={"product_nos": ["abc-1", ""]},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(2, body["pending_count"])
+        self.assertIn("格式错误", body["rows"][0]["query_hint"])
+        self.assertEqual("Product No不能为空", body["rows"][1]["query_hint"])
+        lookup.assert_called_once_with([])
+
+    def test_batch_lookup_requires_token_and_allows_preflight(self):
+        self.assertEqual(401, self.client.post(
+            "/v1/products/batch-lookup", json={"product_nos": ["P001"]},
+        ).status_code)
+        self.assertEqual(204, self.client.options("/v1/products/batch-lookup").status_code)
+
+    def test_lookup_normalization_removes_all_whitespace(self):
+        self.assertEqual(("B3.9 (M)", "B3.9(M)"),
+                         product_app.normalize_lookup_product_no("B3.9 (M)"))
+        raw, compact = product_app.normalize_lookup_product_no("S \t 108\u3000B-20")
+        self.assertEqual("S \t 108\u3000B-20", raw)
+        self.assertEqual("S108B-20", compact)
+        self.assertEqual({
+            "product_no_compact": "S108B-20",
+            "product_no_no_hyphen": "S108B20",
+            "product_no_reverse": "02-B801S",
+            "product_no_inner": "108B-2",
+        }, product_app.product_no_search_values(raw))
+
+    def test_sales_space_only_difference_is_exact_and_skips_approximate_lookup(self):
+        with patch.object(product_app, "lookup_rows", return_value=[current_product(product_no="S108B-20")]) as lookup, \
+             patch.object(product_app, "approximate_lookup_rows") as approximate:
+            response = self.client.post(
+                "/v1/products/lookup", json={"product_no": "S   108 B-20"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertEqual(0, body["query_validation"])
+        self.assertEqual("S108B-20", body["data"]["product_no"])
+        self.assertEqual("S   108 B-20", body["product_no"])
+        lookup.assert_called_once_with("S108B-20", None, False, None)
+        approximate.assert_not_called()
+
+    def test_approximate_payload_groups_brands_and_never_autofills(self):
+        rows = [
+            {**current_product(product_no="4974326X"), "match_priority": 3},
+            {**current_product(2, brand="山推", product_no="4974326X"), "match_priority": 3},
+            {**current_product(3, product_no="4974326FS"), "match_priority": 5},
+        ]
+        result = product_app.approximate_lookup_payload(rows, "4974326")
+        self.assertFalse(result["found"])
+        self.assertTrue(all(value is None for value in result["data"].values()))
+        self.assertEqual(0, result["match_count"])
+        self.assertEqual(2, result["approximate_candidate_count"])
+        self.assertEqual("小松、山推", result["approximate_candidates"][0]["brand"])
+        self.assertIn("4974326X｜小松、山推", result["approximate_candidates_text"])
+        self.assertIn("正式零件号后缀多1位", result["approximate_candidates_text"])
+
+    def test_sales_returns_approximate_candidates_only_after_exact_miss(self):
+        approximate_row = {**current_product(product_no="4974326X"), "match_priority": 3}
+        with patch.object(product_app, "lookup_rows", return_value=[]), \
+             patch.object(product_app, "approximate_lookup_rows", return_value=[approximate_row]) as approximate:
+            response = self.client.post(
+                "/v1/products/lookup", json={"product_no": "4974326"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        body = response.get_json()
+        self.assertEqual(1, body["approximate_candidate_count"])
+        self.assertTrue(all(value is None for value in body["data"].values()))
+        self.assertEqual(1, body["query_validation"])
+        approximate.assert_called_once_with("4974326")
+
+    def test_brand_query_does_not_enter_approximate_lookup(self):
+        with patch.object(product_app, "lookup_rows", return_value=[]), \
+             patch.object(product_app, "approximate_lookup_rows") as approximate:
+            self.client.post(
+                "/v1/products/lookup", json={"product_no": "4974326", "brand": "小松"},
+                headers={"Authorization": "Bearer read-token-with-at-least-32-characters"},
+            )
+        approximate.assert_not_called()
+
     def test_sales_route_returns_multiple_brand_candidates(self):
         with patch.object(product_app, "lookup_rows", return_value=[current_product(), current_product(2, brand="山推")]):
             response = self.client.post("/v1/products/lookup", json={"product_no": "P001"},
@@ -248,7 +400,7 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual("品牌错误，请点击零件号，再重新选择候选品牌", body["query_hint"])
 
     def test_create_check_allows_missing_composite_key(self):
-        with patch.object(product_app, "lookup_rows", return_value=[]) as lookup:
+        with patch.object(product_app, "business_key_lookup_rows", return_value=[]) as lookup:
             response = self.client.post(
                 "/v1/products/create-check",
                 json={"product_no": "P001", "brand": "新品牌"},
@@ -263,10 +415,10 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual("P001", body["checked_product_no"])
         self.assertEqual("新品牌", body["checked_brand"])
         self.assertEqual("该Product No与品牌组合不存在，可以新增", body["query_hint"])
-        lookup.assert_called_once_with("P001", "新品牌", True, None)
+        lookup.assert_called_once_with("P001", "新品牌")
 
     def test_create_check_rejects_existing_composite_key_in_any_status(self):
-        with patch.object(product_app, "lookup_rows",
+        with patch.object(product_app, "business_key_lookup_rows",
                           return_value=[current_product(status="inactive")]) as lookup:
             response = self.client.post(
                 "/v1/products/create-check",
@@ -278,7 +430,7 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual(1, body["match_count"])
         self.assertEqual(1, body["create_validation"])
         self.assertEqual("该Product No与品牌组合已存在，不允许重复新增", body["query_hint"])
-        lookup.assert_called_once_with("P001", "小松", True, None)
+        lookup.assert_called_once_with("P001", "小松")
 
     def test_create_check_incomplete_or_invalid_input_is_displayable(self):
         headers = {"Authorization": "Bearer read-token-with-at-least-32-characters"}
@@ -295,7 +447,7 @@ class ProductApiTests(unittest.TestCase):
         self.assertEqual("请填写Product No并选择品牌后查重", incomplete["query_hint"])
         self.assertEqual(-1, invalid["match_count"])
         self.assertEqual(1, invalid["create_validation"])
-        self.assertEqual("Product No格式错误，只能使用数字、大写字母、-、空格或*",
+        self.assertEqual("Product No格式错误，只能使用数字、大写字母、-、空格、*、()或.",
                          invalid["query_hint"])
 
     def test_status_lookup_filters_by_operation(self):
@@ -374,7 +526,7 @@ class ProductApiTests(unittest.TestCase):
         self.assertFalse(body["success"])
         self.assertEqual(0, body["match_count"])
         self.assertEqual(1, body["query_validation"])
-        self.assertEqual("Product No格式错误，只能使用数字、大写字母、-、空格或*", body["query_hint"])
+        self.assertEqual("Product No格式错误，只能使用数字、大写字母、-、空格、*、()或.", body["query_hint"])
 
     def test_maintenance_returns_full_record(self):
         row = current_product()
@@ -414,12 +566,31 @@ class ProductApiTests(unittest.TestCase):
         sql = str(product_app.product_select_statement(False))
         self.assertIn("product_archive", sql)
         self.assertNotIn("FROM products", sql)
+        self.assertIn("product_no_compact = :product_no", sql)
         self.assertIn("product_status = 'active'", sql)
+
+    def test_batch_lookup_sql_is_exact_and_pre_migration003_compatible(self):
+        sql = str(product_app.batch_product_select_statement())
+        self.assertIn("product_no IN", sql)
+        self.assertIn("product_status = 'active'", sql)
+        self.assertNotIn("product_no_compact", sql)
+        self.assertNotIn("product_no_no_hyphen", sql)
+        self.assertNotIn("product_no_reverse", sql)
+        self.assertNotIn("product_no_inner", sql)
 
     def test_brand_lookup_is_filtered_in_rds(self):
         sql = str(product_app.product_select_statement(False, by_brand=True))
         self.assertIn("brand = :brand", sql)
-        self.assertIn("product_no = :product_no", sql)
+        self.assertIn("product_no_compact = :product_no", sql)
+
+    def test_approximate_lookup_uses_bounded_indexable_searches(self):
+        sql = str(product_app.approximate_product_select_statement())
+        self.assertIn("product_no_no_hyphen=:query_no_hyphen", sql)
+        self.assertIn("product_no_compact LIKE :query_prefix", sql)
+        self.assertIn("product_no_reverse LIKE :query_reverse_prefix", sql)
+        self.assertIn("product_no_inner=:query_compact", sql)
+        self.assertIn("BETWEEN :query_length+1 AND :query_length+2", sql)
+        self.assertIn("LIMIT 3", sql)
 
     def test_status_lookup_sql_filters_expected_status(self):
         sql = str(product_app.product_select_statement(True, expected_status="active"))

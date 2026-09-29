@@ -21,7 +21,8 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
 
 MAX_BATCH_ROWS = int(os.getenv("MAX_BATCH_ROWS", "200"))
-PRODUCT_NO_PATTERN = re.compile(r"^[0-9A-Z *-]{1,64}$")
+PRODUCT_NO_PATTERN = re.compile(r"^[0-9A-Z *().-]{1,64}$")
+LOOKUP_PRODUCT_NO_PATTERN = re.compile(r"^[0-9A-Z*().-]{1,64}$")
 STATUS_OPERATIONS = {
     "停用商品": "deactivate",
     "启用商品": "reactivate",
@@ -95,6 +96,10 @@ PRODUCT_COLUMNS = (
 SALES_FIELDS = (
     "product_id", "product_no", "brand", "product_name_en", "product_name_zh",
     "category_l1", "category_l2", "replace_no", "unit", "minimum_order_qty",
+)
+BATCH_LOOKUP_FIELDS = (
+    "product_id", "product_no", "brand", "product_name_en", "product_name_zh",
+    "category_l1", "category_l2", "replace_no", "unit",
 )
 
 
@@ -179,8 +184,31 @@ def normalize_text(value, label, max_length, required=False):
 def normalize_product_no(value):
     product_no = normalize_text(value, "Product No", 64, True)
     if not PRODUCT_NO_PATTERN.fullmatch(product_no):
-        raise ValueError("Product No只能包含大写字母、数字、半角空格、-和*，长度1～64")
+        raise ValueError("Product No只能包含大写字母、数字、半角空格、-、*、()和.，长度1～64")
     return product_no
+
+
+def compact_product_no(value):
+    """Remove every Unicode whitespace character without changing other characters."""
+    return "".join(character for character in str(value or "") if not character.isspace())
+
+
+def normalize_lookup_product_no(value):
+    raw_product_no = normalize_text(value, "Product No", 128, True)
+    compact = compact_product_no(raw_product_no)
+    if not LOOKUP_PRODUCT_NO_PATTERN.fullmatch(compact):
+        raise ValueError("Product No只能包含大写字母、数字、空格、-、*、()和.，去空格后长度1～64")
+    return raw_product_no, compact
+
+
+def product_no_search_values(product_no):
+    compact = compact_product_no(product_no)
+    return {
+        "product_no_compact": compact,
+        "product_no_no_hyphen": compact.replace("-", ""),
+        "product_no_reverse": compact[::-1],
+        "product_no_inner": compact[1:-1] if len(compact) >= 2 else "",
+    }
 
 
 def normalize_positive_int(value, label):
@@ -439,9 +467,10 @@ def get_operator(data):
 
 
 def product_select_statement(include_inactive, for_update=False, by_ids=False, by_brand=False,
-                             expected_status=None):
+                             expected_status=None, exact_product_no=False):
     columns = ", ".join(f"`{column}`" for column in PRODUCT_COLUMNS)
-    where = "product_id IN :values" if by_ids else "product_no = :product_no"
+    product_no_column = "product_no" if exact_product_no else "product_no_compact"
+    where = "product_id IN :values" if by_ids else f"{product_no_column} = :product_no"
     brand_filter = " AND brand = :brand" if by_brand and not by_ids else ""
     if expected_status:
         status = " AND product_status = :expected_status"
@@ -454,15 +483,16 @@ def product_select_statement(include_inactive, for_update=False, by_ids=False, b
 
 
 def fetch_lookup_rows(connection, product_no, brand=None, include_inactive=False,
-                      expected_status=None):
-    parameters = {"product_no": product_no}
+                      expected_status=None, exact_product_no=False):
+    parameters = {"product_no": product_no if exact_product_no else compact_product_no(product_no)}
     if brand:
         parameters["brand"] = brand
     if expected_status:
         parameters["expected_status"] = expected_status
     rows = connection.execute(
         product_select_statement(include_inactive, by_brand=bool(brand),
-                                 expected_status=expected_status), parameters
+                                 expected_status=expected_status,
+                                 exact_product_no=exact_product_no), parameters
     ).mappings().all()
     return [dict(row) for row in rows]
 
@@ -474,6 +504,114 @@ def lookup_rows(product_no, brand, include_inactive, expected_status=None):
     return json_safe(rows)
 
 
+def business_key_lookup_rows(product_no, brand):
+    with read_engine.connect() as connection:
+        rows = fetch_lookup_rows(connection, product_no, brand, True, None, True)
+    return json_safe(rows)
+
+
+APPROXIMATE_MATCH_HINTS = {
+    1: "仅连字符存在差异",
+    2: "正式零件号前缀多1位",
+    3: "正式零件号后缀多1位",
+    4: "正式零件号前缀多2位",
+    5: "正式零件号后缀多2位",
+    6: "正式零件号前后各多1位",
+}
+
+
+def approximate_product_select_statement():
+    columns = ", ".join(f"p.`{column}`" for column in PRODUCT_COLUMNS)
+    return text(
+        "WITH matches AS ("
+        " SELECT product_no,1 AS match_priority FROM product_archive"
+        " WHERE product_status='active' AND product_no_no_hyphen=:query_no_hyphen"
+        " AND product_no_compact<>:query_compact"
+        " UNION ALL"
+        " SELECT product_no,CASE CHAR_LENGTH(product_no_compact)-:query_length WHEN 1 THEN 3 ELSE 5 END"
+        " FROM product_archive WHERE product_status='active'"
+        " AND product_no_compact LIKE :query_prefix"
+        " AND CHAR_LENGTH(product_no_compact) BETWEEN :query_length+1 AND :query_length+2"
+        " UNION ALL"
+        " SELECT product_no,CASE CHAR_LENGTH(product_no_compact)-:query_length WHEN 1 THEN 2 ELSE 4 END"
+        " FROM product_archive WHERE product_status='active'"
+        " AND product_no_reverse LIKE :query_reverse_prefix"
+        " AND CHAR_LENGTH(product_no_compact) BETWEEN :query_length+1 AND :query_length+2"
+        " UNION ALL"
+        " SELECT product_no,6 FROM product_archive WHERE product_status='active'"
+        " AND product_no_inner=:query_compact"
+        " AND CHAR_LENGTH(product_no_compact)=:query_length+2"
+        "), top_candidates AS ("
+        " SELECT product_no,MIN(match_priority) AS match_priority FROM matches"
+        " GROUP BY product_no ORDER BY match_priority,product_no LIMIT 3"
+        ") SELECT " + columns + ",c.match_priority FROM top_candidates c"
+        " JOIN product_archive p ON p.product_no=c.product_no"
+        " WHERE p.product_status='active'"
+        " ORDER BY c.match_priority,p.product_no,p.brand,p.product_id"
+    )
+
+
+def fetch_approximate_lookup_rows(connection, product_no):
+    search = product_no_search_values(product_no)
+    query_length = len(search["product_no_compact"])
+    if query_length < 2:
+        return []
+    rows = connection.execute(approximate_product_select_statement(), {
+        "query_compact": search["product_no_compact"],
+        "query_no_hyphen": search["product_no_no_hyphen"],
+        "query_prefix": search["product_no_compact"] + "%",
+        "query_reverse_prefix": search["product_no_reverse"] + "%",
+        "query_length": query_length,
+    }).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def approximate_lookup_rows(product_no):
+    with read_engine.connect() as connection:
+        rows = fetch_approximate_lookup_rows(connection, product_no)
+    return json_safe(rows)
+
+
+def approximate_lookup_payload(rows, product_no):
+    candidates_by_product_no = {}
+    for row in rows:
+        candidate = candidates_by_product_no.setdefault(row["product_no"], {
+            "product_no": row["product_no"], "brands": [], "product_names_zh": [],
+            "units": [], "match_priority": row["match_priority"],
+            "match_hint": APPROXIMATE_MATCH_HINTS[row["match_priority"]],
+        })
+        for source, target in (("brand", "brands"), ("product_name_zh", "product_names_zh"),
+                               ("unit", "units")):
+            value = row.get(source)
+            if value and value not in candidate[target]:
+                candidate[target].append(value)
+    candidates = []
+    lines = []
+    for index, candidate in enumerate(candidates_by_product_no.values(), 1):
+        item = {
+            "product_no": candidate["product_no"],
+            "brand": "、".join(candidate["brands"]),
+            "product_name_zh": "、".join(candidate["product_names_zh"]),
+            "unit": "、".join(candidate["units"]),
+            "match_hint": candidate["match_hint"],
+        }
+        candidates.append(item)
+        lines.append(
+            f"{index}. {item['product_no']}｜{item['brand']}｜{item['product_name_zh']}｜"
+            f"{item['unit']}｜{item['match_hint']}"
+        )
+    return {
+        "found": False, "match_count": 0, "query_validation": 1,
+        "requires_brand": False, "candidates": [],
+        "data": {field: None for field in SALES_FIELDS},
+        "product_no": product_no,
+        "query_hint": "未精确命中，请复制候选正式零件号重新查询",
+        "approximate_candidate_count": len(candidates),
+        "approximate_candidates": candidates,
+        "approximate_candidates_text": "\n".join(lines),
+    }
+
+
 def lookup_payload(rows, product_no, include_inactive, brand=None, operation=None):
     count = len(rows)
     candidates = [
@@ -481,9 +619,9 @@ def lookup_payload(rows, product_no, include_inactive, brand=None, operation=Non
          "product_status": row["product_status"]}
         for row in rows
     ] if count > 1 else []
-    data = {}
+    fields = PRODUCT_COLUMNS if include_inactive else SALES_FIELDS
+    data = {field: None for field in fields}
     if count >= 1:
-        fields = PRODUCT_COLUMNS if include_inactive else SALES_FIELDS
         data = {field: rows[0].get(field) for field in fields}
     if count == 0:
         if operation == "停用商品":
@@ -502,7 +640,137 @@ def lookup_payload(rows, product_no, include_inactive, brand=None, operation=Non
     return {"found": count > 0, "match_count": count,
             "query_validation": 0 if count == 1 else 1,
             "requires_brand": count > 1, "candidates": candidates, "data": data,
-            "product_no": product_no, "query_hint": query_hint}
+            "product_no": product_no, "query_hint": query_hint,
+            "approximate_candidate_count": 0, "approximate_candidates": [],
+            "approximate_candidates_text": ""}
+
+
+def batch_product_select_statement():
+    columns = ", ".join(f"`{column}`" for column in SALES_FIELDS)
+    return text(
+        f"SELECT {columns} FROM product_archive "
+        "WHERE product_no IN :values AND product_status = 'active' "
+        "ORDER BY product_no, brand, product_id"
+    ).bindparams(bindparam("values", expanding=True))
+
+
+def parse_batch_lookup_request(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是JSON对象")
+    if "rows" in payload:
+        raw_rows = payload.get("rows")
+        if not isinstance(raw_rows, list):
+            raise ValueError("rows必须是数组")
+        if any(not isinstance(row, dict) for row in raw_rows):
+            raise ValueError("rows中每一项必须是对象")
+        request_rows = [
+            {"product_no": row.get("product_no"), "brand": row.get("brand")}
+            for row in raw_rows
+        ]
+    else:
+        product_nos = payload.get("product_nos")
+        brands = payload.get("brands")
+        if not isinstance(product_nos, list):
+            raise ValueError("product_nos必须是数组")
+        if brands is None:
+            brands = [None] * len(product_nos)
+        if not isinstance(brands, list):
+            raise ValueError("brands必须是数组")
+        if len(brands) != len(product_nos):
+            raise ValueError("brands与product_nos行数必须一致")
+        request_rows = [
+            {"product_no": product_no, "brand": brands[index]}
+            for index, product_no in enumerate(product_nos)
+        ]
+    if not request_rows:
+        raise ValueError("至少需要1行查询数据")
+    if len(request_rows) > MAX_BATCH_ROWS:
+        raise ValueError(f"一次最多查询{MAX_BATCH_ROWS}行")
+    return request_rows
+
+
+def normalize_batch_lookup_rows(request_rows):
+    normalized = []
+    for index, row in enumerate(request_rows, 1):
+        raw_product_no = row.get("product_no")
+        raw_brand = row.get("brand")
+        item = {
+            "row_no": index,
+            "query_product_no": "" if raw_product_no is None else str(raw_product_no),
+            "product_no": None,
+            "brand": None,
+            "input_error": None,
+        }
+        try:
+            item["product_no"] = normalize_product_no(raw_product_no)
+            item["brand"] = normalize_text(raw_brand, "品牌", 64, False)
+        except ValueError as exc:
+            message = str(exc)
+            if message.startswith("Product No只能包含"):
+                message = "Product No格式错误，只能使用数字、大写字母、-、空格、*、()或."
+            item["input_error"] = message
+        normalized.append(item)
+    return normalized
+
+
+def fetch_batch_lookup_rows(connection, product_nos):
+    if not product_nos:
+        return []
+    rows = connection.execute(
+        batch_product_select_statement(), {"values": sorted(set(product_nos))}
+    ).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def batch_lookup_rows(product_nos):
+    with read_engine.connect() as connection:
+        rows = fetch_batch_lookup_rows(connection, product_nos)
+    return json_safe(rows)
+
+
+def batch_lookup_result_rows(request_rows, database_rows):
+    rows_by_product_no = {}
+    for row in database_rows:
+        rows_by_product_no.setdefault(row["product_no"], []).append(row)
+
+    results = []
+    for request_row in request_rows:
+        matches = rows_by_product_no.get(request_row["product_no"], [])
+        selected_brand = request_row["brand"]
+        if selected_brand:
+            matches = [row for row in matches if row.get("brand") == selected_brand]
+
+        result = {
+            "row_no": request_row["row_no"],
+            "query_product_no": request_row["query_product_no"],
+            "query_hint": "",
+            "match_count": len(matches),
+            "query_validation": 1,
+            "requires_brand": False,
+            "candidate_brands": [],
+            "candidate_brands_text": "",
+        }
+        result.update({field: None for field in BATCH_LOOKUP_FIELDS})
+
+        if request_row["input_error"]:
+            result["match_count"] = 0
+            result["query_hint"] = request_row["input_error"]
+        elif len(matches) == 1:
+            result["query_validation"] = 0
+            result["query_hint"] = "查询成功，已锁定商品"
+            result.update({field: matches[0].get(field) for field in BATCH_LOOKUP_FIELDS})
+        elif len(matches) > 1:
+            brands = list(dict.fromkeys(row.get("brand") for row in matches if row.get("brand")))
+            result["requires_brand"] = True
+            result["candidate_brands"] = brands
+            result["candidate_brands_text"] = "、".join(brands)
+            result["query_hint"] = f"同件号候选品牌：{result['candidate_brands_text']}"
+        elif selected_brand:
+            result["query_hint"] = "品牌错误，请重新选择候选品牌后查询"
+        else:
+            result["query_hint"] = "未找到该商品"
+        results.append(result)
+    return results
 
 
 def fetch_products_for_update(connection, batch):
@@ -655,9 +923,11 @@ def execute_mutations(connection, batch, deliver_id, operator, current_rows):
     for row in batch["rows"]:
         action = batch["action"]
         if action == "create":
-            columns = ["product_no", *DAILY_FIELDS, "product_status", "version", "source_form",
+            search_values = product_no_search_values(row["product_no"])
+            columns = ["product_no", *search_values, *DAILY_FIELDS, "product_status", "version", "source_form",
                        "source_data_id", "last_deliver_id", "created_by", "updated_by"]
             values = {field: row.get(field) for field in ["product_no", *DAILY_FIELDS]}
+            values.update(search_values)
             values.update({"product_status": "active", "version": 1, "source_form": "create",
                            "source_data_id": batch["source_data_id"], "last_deliver_id": deliver_id,
                            "created_by": operator, "updated_by": operator})
@@ -871,7 +1141,7 @@ def lookup_response(include_inactive):
         return auth
     payload = request.get_json(silent=True) or {}
     try:
-        product_no = normalize_product_no(payload.get("product_no"))
+        product_no, lookup_product_no = normalize_lookup_product_no(payload.get("product_no"))
         brand = normalize_text(payload.get("brand"), "品牌", 64, False)
         operation = normalize_text(payload.get("operation"), "操作类型", 32, False)
         expected_status = None
@@ -883,11 +1153,14 @@ def lookup_response(include_inactive):
                 raise ValueError("操作类型必须是停用商品或启用商品")
             operation = "停用商品" if normalized_operation == "deactivate" else "启用商品"
             expected_status = "active" if normalized_operation == "deactivate" else "inactive"
-        rows = lookup_rows(product_no, brand, include_inactive, expected_status)
+        rows = lookup_rows(lookup_product_no, brand, include_inactive, expected_status)
+        approximate_rows = []
+        if not include_inactive and not brand and not rows:
+            approximate_rows = approximate_lookup_rows(lookup_product_no)
     except ValueError as exc:
         error_message = str(exc)
         if error_message.startswith("Product No只能包含"):
-            query_hint = "Product No格式错误，只能使用数字、大写字母、-、空格或*"
+            query_hint = "Product No格式错误，只能使用数字、大写字母、-、空格、*、()或."
         elif error_message.startswith("操作类型") or error_message.startswith("销售查询"):
             query_hint = error_message
         else:
@@ -896,12 +1169,45 @@ def lookup_response(include_inactive):
         # Treat invalid interactive lookup input as a displayable business result;
         # signed batch write endpoints continue to reject invalid Product No values.
         return json_response(False, error_message, 200, found=False, match_count=0,
-                             query_validation=1, data={}, query_hint=query_hint)
+                             query_validation=1,
+                             data={field: None for field in (PRODUCT_COLUMNS if include_inactive else SALES_FIELDS)},
+                             query_hint=query_hint,
+                             approximate_candidate_count=0, approximate_candidates=[],
+                             approximate_candidates_text="")
     except SQLAlchemyError:
         return json_response(False, "商品查询服务暂时不可用", 503, found=False,
                              match_count=0, query_validation=1, data={})
-    result = lookup_payload(rows, product_no, include_inactive, brand, operation)
+    if approximate_rows:
+        result = approximate_lookup_payload(approximate_rows, product_no)
+    else:
+        result = lookup_payload(rows, product_no, include_inactive, brand, operation)
     return json_response(True, "未找到该商品" if not result["found"] else "", **result)
+
+
+def batch_lookup_response():
+    if request.method == "OPTIONS":
+        return "", 204
+    auth = check_read_token()
+    if auth:
+        return auth
+    payload = request.get_json(silent=True)
+    try:
+        request_rows = normalize_batch_lookup_rows(parse_batch_lookup_request(payload))
+        product_nos = [
+            row["product_no"] for row in request_rows
+            if row["product_no"] is not None and row["input_error"] is None
+        ]
+        database_rows = batch_lookup_rows(product_nos)
+    except ValueError as exc:
+        return json_response(False, str(exc), 400, row_count=0, rows=[])
+    except SQLAlchemyError:
+        return json_response(False, "商品批量查询服务暂时不可用", 503,
+                             row_count=0, rows=[])
+    result_rows = batch_lookup_result_rows(request_rows, database_rows)
+    pending_count = sum(row["query_validation"] for row in result_rows)
+    message = "" if pending_count == 0 else f"{pending_count}行未锁定商品"
+    return json_response(True, message, row_count=len(result_rows),
+                         pending_count=pending_count, rows=result_rows)
 
 
 def create_check_response():
@@ -914,11 +1220,11 @@ def create_check_response():
     try:
         product_no = normalize_product_no(payload.get("product_no"))
         brand = normalize_text(payload.get("brand"), "品牌", 64, True)
-        rows = lookup_rows(product_no, brand, True, None)
+        rows = business_key_lookup_rows(product_no, brand)
     except ValueError as exc:
         error_message = str(exc)
         if error_message.startswith("Product No只能包含"):
-            query_hint = "Product No格式错误，只能使用数字、大写字母、-、空格或*"
+            query_hint = "Product No格式错误，只能使用数字、大写字母、-、空格、*、()或."
         elif error_message == "Product No不能为空" or error_message == "品牌不能为空":
             query_hint = "请填写Product No并选择品牌后查重"
         else:
@@ -944,6 +1250,11 @@ def create_check_response():
 @app.route("/v1/products/lookup", methods=["POST", "OPTIONS"])
 def lookup_product():
     return lookup_response(False)
+
+
+@app.route("/v1/products/batch-lookup", methods=["POST", "OPTIONS"])
+def batch_lookup_product():
+    return batch_lookup_response()
 
 
 @app.route("/v1/products/maintenance-lookup", methods=["POST", "OPTIONS"])

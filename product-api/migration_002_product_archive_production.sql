@@ -105,13 +105,24 @@ BEGIN
 
     INSERT INTO `product_archive` (
         `product_id`, `category_l1`, `category_l2`, `brand`, `product_no`,
+        `product_no_compact`, `product_no_no_hyphen`, `product_no_reverse`, `product_no_inner`,
         `product_name_zh`, `unit`, `product_status`, `version`, `source_form`,
         `source_data_id`, `last_deliver_id`, `created_by`, `updated_by`,
         `created_at`, `updated_at`, `is_duplicate_product_no`
     )
     SELECT
         `p`.`product_id`, TRIM(`m`.`category_l1`), TRIM(`m`.`category_l2`),
-        TRIM(`m`.`brand`), TRIM(`p`.`product_no`), TRIM(`p`.`product_name`),
+        TRIM(`m`.`brand`), TRIM(`p`.`product_no`),
+        REPLACE(TRIM(`p`.`product_no`), ' ', ''),
+        REPLACE(REPLACE(TRIM(`p`.`product_no`), ' ', ''), '-', ''),
+        REVERSE(REPLACE(TRIM(`p`.`product_no`), ' ', '')),
+        CASE
+          WHEN CHAR_LENGTH(REPLACE(TRIM(`p`.`product_no`), ' ', '')) >= 2
+          THEN SUBSTRING(REPLACE(TRIM(`p`.`product_no`), ' ', ''), 2,
+                         CHAR_LENGTH(REPLACE(TRIM(`p`.`product_no`), ' ', '')) - 2)
+          ELSE ''
+        END,
+        TRIM(`p`.`product_name`),
         TRIM(`m`.`unit`), `p`.`product_status`, GREATEST(`p`.`version`, 1),
         `p`.`source_form`, `p`.`source_data_id`, `p`.`last_deliver_id`,
         'migration_002', COALESCE(`p`.`updated_by`, 'migration_002'),

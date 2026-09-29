@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS `product_archive` (
     `category_l2`                        VARCHAR(64)     NOT NULL COMMENT '二级分类',
     `brand`                              VARCHAR(64)     NOT NULL COMMENT '标准品牌名称',
     `product_no`                         VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '件号文本，保留前导零和大小写',
+    `product_no_compact`                 VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '内部检索：去除全部空格',
+    `product_no_no_hyphen`               VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '内部检索：去空格和连字符',
+    `product_no_reverse`                 VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '内部检索：去空格后倒序',
+    `product_no_inner`                   VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '内部检索：去空格后删除首尾字符',
     `replace_no`                         VARCHAR(128)    NULL,
     `product_name_en`                    VARCHAR(500)    NULL,
     `product_name_zh`                    VARCHAR(500)    NOT NULL,
@@ -110,6 +114,10 @@ CREATE TABLE IF NOT EXISTS `product_archive` (
     UNIQUE KEY `uk_product_brand_no` (`brand`, `product_no`),
     KEY `idx_product_no_status` (`product_no`, `product_status`),
     KEY `idx_product_no_brand_status` (`product_no`, `brand`, `product_status`),
+    KEY `idx_product_lookup_compact` (`product_no_compact`, `product_status`, `brand`),
+    KEY `idx_product_lookup_no_hyphen` (`product_no_no_hyphen`, `product_status`),
+    KEY `idx_product_lookup_reverse` (`product_no_reverse`, `product_status`),
+    KEY `idx_product_lookup_inner` (`product_no_inner`, `product_status`),
     KEY `idx_product_duplicate` (`is_duplicate_product_no`, `product_no`),
     KEY `idx_product_updated_at` (`updated_at`),
     KEY `idx_product_source_data_id` (`source_data_id`),
@@ -135,6 +143,43 @@ CREATE TABLE IF NOT EXISTS `product_archive` (
              (`reference_aftermarket_retail_price` IS NULL OR `reference_aftermarket_retail_price` >= 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='正式商品档案事实表';
+
+-- 数据库层永久维护内部检索值，保证DMS或旧版本FC直写时仍满足查询不变量。
+DROP TRIGGER IF EXISTS `trg_product_archive_lookup_keys_bi`;
+DROP TRIGGER IF EXISTS `trg_product_archive_lookup_keys_bu`;
+DELIMITER $$
+CREATE TRIGGER `trg_product_archive_lookup_keys_bi`
+BEFORE INSERT ON `product_archive`
+FOR EACH ROW
+BEGIN
+    DECLARE `v_compact` VARCHAR(64);
+    SET `v_compact` = REPLACE(NEW.`product_no`, ' ', '');
+    SET NEW.`product_no_compact` = `v_compact`;
+    SET NEW.`product_no_no_hyphen` = REPLACE(`v_compact`, '-', '');
+    SET NEW.`product_no_reverse` = REVERSE(`v_compact`);
+    SET NEW.`product_no_inner` = CASE
+      WHEN CHAR_LENGTH(`v_compact`) >= 2
+      THEN SUBSTRING(`v_compact`, 2, CHAR_LENGTH(`v_compact`) - 2)
+      ELSE ''
+    END;
+END$$
+
+CREATE TRIGGER `trg_product_archive_lookup_keys_bu`
+BEFORE UPDATE ON `product_archive`
+FOR EACH ROW
+BEGIN
+    DECLARE `v_compact` VARCHAR(64);
+    SET `v_compact` = REPLACE(NEW.`product_no`, ' ', '');
+    SET NEW.`product_no_compact` = `v_compact`;
+    SET NEW.`product_no_no_hyphen` = REPLACE(`v_compact`, '-', '');
+    SET NEW.`product_no_reverse` = REVERSE(`v_compact`);
+    SET NEW.`product_no_inner` = CASE
+      WHEN CHAR_LENGTH(`v_compact`) >= 2
+      THEN SUBSTRING(`v_compact`, 2, CHAR_LENGTH(`v_compact`) - 2)
+      ELSE ''
+    END;
+END$$
+DELIMITER ;
 
 -- 分类字典仅供维护和核对；商品表不依赖该字典进行写入校验。
 CREATE TABLE IF NOT EXISTS `product_category_dictionary` (

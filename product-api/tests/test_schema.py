@@ -44,7 +44,9 @@ class ProductionSchemaContractTests(unittest.TestCase):
     def test_product_archive_has_frozen_formal_fields(self):
         required_columns = {
             "product_id", "company_code", "category_l1", "category_l2", "brand",
-            "product_no", "replace_no", "product_name_en", "product_name_zh",
+            "product_no", "product_no_compact", "product_no_no_hyphen",
+            "product_no_reverse", "product_no_inner", "replace_no",
+            "product_name_en", "product_name_zh",
             "minimum_order_qty", "unit", "equipment_model", "equipment_serial_no",
             "engine_model", "sales_order_no", "engine_serial_no", "origin", "remark",
             "photo_ref", "video_ref", "length_mm", "width_mm", "height_mm",
@@ -63,9 +65,15 @@ class ProductionSchemaContractTests(unittest.TestCase):
         for sql in (self.schema_compact, self.root_schema_compact):
             self.assertIn("key `idx_product_no_status` (`product_no`, `product_status`)", sql)
             self.assertIn("key `idx_product_no_brand_status` (`product_no`, `brand`, `product_status`)", sql)
+            self.assertIn("key `idx_product_lookup_compact` (`product_no_compact`, `product_status`, `brand`)", sql)
+            self.assertIn("key `idx_product_lookup_no_hyphen` (`product_no_no_hyphen`, `product_status`)", sql)
+            self.assertIn("key `idx_product_lookup_reverse` (`product_no_reverse`, `product_status`)", sql)
+            self.assertIn("key `idx_product_lookup_inner` (`product_no_inner`, `product_status`)", sql)
             self.assertIn("key `idx_product_duplicate` (`is_duplicate_product_no`, `product_no`)", sql)
             self.assertIn("check (`product_status` in ('active', 'inactive'))", sql)
             self.assertIn("check (`is_duplicate_product_no` in (0, 1))", sql)
+            self.assertIn("create trigger `trg_product_archive_lookup_keys_bi`", sql)
+            self.assertIn("create trigger `trg_product_archive_lookup_keys_bu`", sql)
 
     def test_category_dictionary_has_all_fourteen_pairs_without_foreign_key(self):
         expected_pairs = {
@@ -124,7 +132,7 @@ class MigrationAndImportContractTests(unittest.TestCase):
         self.assertIn("uk_product_brand_no", compact(read_sql(API_ROOT / "schema.sql")))
         self.assertIn("is_duplicate_product_no", sql)
         self.assertIn("product_category_dictionary", sql)
-        self.assertIn("^[0-9a-z *-]{1,64}$", sql)
+        self.assertIn("^[0-9a-z *().-]{1,64}$", sql)
         self.assertNotIn("if((select count(*) from `stg_product_archive_import`", sql)
 
         promote_sql = sql[sql.index("create procedure `promote_product_archive_import`"):]
@@ -132,10 +140,63 @@ class MigrationAndImportContractTests(unittest.TestCase):
         commit_position = promote_sql.index("commit", insert_position)
         self.assertNotIn("tmp_import_product_no_counts", promote_sql)
         self.assertIn("0, 'active', 1, 'dms_initial_import', 'dms_initial_import'", promote_sql)
+        self.assertIn("`product_no_compact`", promote_sql)
+        self.assertIn("`product_no_no_hyphen`", promote_sql)
+        self.assertIn("`product_no_reverse`", promote_sql)
+        self.assertIn("`product_no_inner`", promote_sql)
         self.assertNotIn(
             "update `product_archive`",
             promote_sql[:commit_position],
             "临时快速导入不得重算或更新 product_archive 的重复标记",
+        )
+
+    def test_pre_migration_import_uses_legacy_columns_and_keeps_safety_checks(self):
+        source = read_sql(API_ROOT / "promote_product_archive_import_pre_migration003.sql")
+        sql = compact(source)
+        self.assertTrue(source.startswith("CREATE PROCEDURE "))
+        self.assertTrue(source.rstrip().endswith("END;"))
+        self.assertNotIn("delimiter", sql)
+        self.assertNotIn("drop procedure", sql)
+        self.assertIn("promote_product_archive_import_pre_migration003", sql)
+        self.assertIn("start transaction", sql)
+        self.assertIn("rollback", sql)
+        self.assertIn("commit", sql)
+        self.assertIn("`validation_status` <> 'valid'", sql)
+        self.assertIn("正式表出现相同品牌和 product no", sql)
+        self.assertIn("`v_inserted_count` <> `v_total_count`", sql)
+        self.assertIn("`inserted_count`", sql)
+        self.assertIn("information_schema`.`columns`", sql)
+        insert_sql = sql[sql.index("insert into `product_archive`"):]
+        for column in (
+            "product_no_compact", "product_no_no_hyphen",
+            "product_no_reverse", "product_no_inner",
+        ):
+            self.assertNotIn(column, insert_sql)
+        self.assertIn("nullif(trim(`s`.`raw_reference_oem_retail_price`), '')", insert_sql)
+        self.assertNotIn("update `product_archive`", insert_sql)
+
+    def test_lookup_search_key_migration_backfills_and_indexes_existing_rows(self):
+        sql = compact(read_sql(API_ROOT / "migration_003_product_lookup_search_keys.sql"))
+        for column in (
+            "product_no_compact", "product_no_no_hyphen",
+            "product_no_reverse", "product_no_inner",
+        ):
+            self.assertIn(f"`{column}`", sql)
+        self.assertIn("update `product_archive`", sql)
+        self.assertIn("replace(`product_no`, ' ', '')", sql)
+        self.assertIn("reverse(replace(`product_no`, ' ', ''))", sql)
+        self.assertIn("analyze table `product_archive`", sql)
+        self.assertIn("get_lock('product_catalog.product_lookup_search_keys_v3', 0)", sql)
+        self.assertIn("limit p_batch_size", sql)
+        self.assertIn("create trigger `trg_product_archive_lookup_keys_bi`", sql)
+        self.assertIn("create trigger `trg_product_archive_lookup_keys_bu`", sql)
+        self.assertIn("signal sqlstate '45000'", sql)
+        self.assertIn("updated_rows_this_run", sql)
+        self.assertIn("valid_lookup_trigger_count", sql)
+        self.assertLess(
+            sql.index("if `v_invalid_rows` <> 0"),
+            sql.index("modify column `product_no_compact`"),
+            "必须先硬校验，再把检索字段改为NOT NULL",
         )
 
 

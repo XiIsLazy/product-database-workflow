@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS `product_archive` (
     `category_l2`                        VARCHAR(64)     NOT NULL,
     `brand`                              VARCHAR(64)     NOT NULL,
     `product_no`                         VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    `product_no_compact`                 VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    `product_no_no_hyphen`               VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    `product_no_reverse`                 VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    `product_no_inner`                   VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     `replace_no`                         VARCHAR(128)    NULL,
     `product_name_en`                    VARCHAR(500)    NULL,
     `product_name_zh`                    VARCHAR(500)    NOT NULL,
@@ -103,6 +107,10 @@ CREATE TABLE IF NOT EXISTS `product_archive` (
     UNIQUE KEY `uk_product_brand_no` (`brand`, `product_no`),
     KEY `idx_product_no_status` (`product_no`, `product_status`),
     KEY `idx_product_no_brand_status` (`product_no`, `brand`, `product_status`),
+    KEY `idx_product_lookup_compact` (`product_no_compact`, `product_status`, `brand`),
+    KEY `idx_product_lookup_no_hyphen` (`product_no_no_hyphen`, `product_status`),
+    KEY `idx_product_lookup_reverse` (`product_no_reverse`, `product_status`),
+    KEY `idx_product_lookup_inner` (`product_no_inner`, `product_status`),
     KEY `idx_product_duplicate` (`is_duplicate_product_no`, `product_no`),
     KEY `idx_product_updated_at` (`updated_at`),
     KEY `idx_product_source_data_id` (`source_data_id`),
@@ -121,6 +129,42 @@ CREATE TABLE IF NOT EXISTS `product_archive` (
              (`reference_oem_retail_price` IS NULL OR `reference_oem_retail_price` >= 0) AND
              (`reference_aftermarket_retail_price` IS NULL OR `reference_aftermarket_retail_price` >= 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+DROP TRIGGER IF EXISTS `trg_product_archive_lookup_keys_bi`;
+DROP TRIGGER IF EXISTS `trg_product_archive_lookup_keys_bu`;
+DELIMITER $$
+CREATE TRIGGER `trg_product_archive_lookup_keys_bi`
+BEFORE INSERT ON `product_archive`
+FOR EACH ROW
+BEGIN
+    DECLARE `v_compact` VARCHAR(64);
+    SET `v_compact` = REPLACE(NEW.`product_no`, ' ', '');
+    SET NEW.`product_no_compact` = `v_compact`;
+    SET NEW.`product_no_no_hyphen` = REPLACE(`v_compact`, '-', '');
+    SET NEW.`product_no_reverse` = REVERSE(`v_compact`);
+    SET NEW.`product_no_inner` = CASE
+      WHEN CHAR_LENGTH(`v_compact`) >= 2
+      THEN SUBSTRING(`v_compact`, 2, CHAR_LENGTH(`v_compact`) - 2)
+      ELSE ''
+    END;
+END$$
+
+CREATE TRIGGER `trg_product_archive_lookup_keys_bu`
+BEFORE UPDATE ON `product_archive`
+FOR EACH ROW
+BEGIN
+    DECLARE `v_compact` VARCHAR(64);
+    SET `v_compact` = REPLACE(NEW.`product_no`, ' ', '');
+    SET NEW.`product_no_compact` = `v_compact`;
+    SET NEW.`product_no_no_hyphen` = REPLACE(`v_compact`, '-', '');
+    SET NEW.`product_no_reverse` = REVERSE(`v_compact`);
+    SET NEW.`product_no_inner` = CASE
+      WHEN CHAR_LENGTH(`v_compact`) >= 2
+      THEN SUBSTRING(`v_compact`, 2, CHAR_LENGTH(`v_compact`) - 2)
+      ELSE ''
+    END;
+END$$
+DELIMITER ;
 
 CREATE TABLE IF NOT EXISTS `product_category_dictionary` (
     `category_id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

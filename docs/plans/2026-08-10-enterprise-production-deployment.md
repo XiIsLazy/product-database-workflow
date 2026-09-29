@@ -167,6 +167,13 @@
 - `created_at`
 - `updated_at`
 
+**销售查询内部检索字段（2026-09-11补充）**
+
+- `product_no_compact`：删除全部空格；用于销售精确匹配和后缀差异前缀查询；
+- `product_no_no_hyphen`：在compact基础上删除连字符；用于纯连字符差异；
+- `product_no_reverse`：compact倒序；用于正式件号前缀多1～2位；
+- `product_no_inner`：compact删除首尾各1位；用于正式件号前后各多1位。
+
 **索引**
 
 ```sql
@@ -174,6 +181,10 @@ PRIMARY KEY (product_id)
 UNIQUE KEY uk_product_brand_no (brand, product_no)
 KEY idx_product_no_status (product_no, product_status)
 KEY idx_product_no_brand_status (product_no, brand, product_status)
+KEY idx_product_lookup_compact (product_no_compact, product_status, brand)
+KEY idx_product_lookup_no_hyphen (product_no_no_hyphen, product_status)
+KEY idx_product_lookup_reverse (product_no_reverse, product_status)
+KEY idx_product_lookup_inner (product_no_inner, product_status)
 KEY idx_product_duplicate (is_duplicate_product_no, product_no)
 KEY idx_product_updated_at (updated_at)
 ```
@@ -238,6 +249,11 @@ KEY idx_product_updated_at (updated_at)
 - SQLAlchemy连接池负责复用数据库连接，但不缓存商品结果。
 - 首次导入后执行 `ANALYZE TABLE product_archive`，上线后观察慢SQL、CPU和连接数。
 - 只有监控证明RDS查询持续成为瓶颈时，才另行评估缓存，不在当前版本保留无效配置。
+- 销售查询先将输入和档案件号删除全部空格后用`product_no_compact = 查询值`精确匹配；仅空格不同属于精确命中。
+- 只有未传品牌且精确结果为0条时才查询近似候选；去空格后少于2个字符不执行近似匹配。
+- 近似候选只允许纯连字符差异、前缀多1～2位、后缀多1～2位、前后各多1位；不处理大小写、任意中间插入或组合差异。
+- 候选品牌不参与过滤和排序；按正式零件号去重并最多返回3项，近似候选不得自动回填正式商品。
+- 后缀使用`输入值%`的正向索引，前缀使用`倒序输入值%`的倒序索引；禁止使用`%输入值%`任意包含扫描。
 
 ## 4. 五张简道云表单
 
@@ -344,19 +360,22 @@ KEY idx_product_updated_at (updated_at)
 
 当销售公司属于上述两家：
 
-- 显示“选择简道云商品档案”；
+- 显示原`选择商品`，继续使用`2.2商品档案`的数据选择和回填规则；
 - 该字段必填；
-- Product No 仍可编辑；
-- Product No 前端事件立即退出，不请求 FC，也不清空关联回填结果。
+- 隐藏且不填写`FC查询零件号`、候选品牌和查询提示；
+- 不调用FC。
 
 ### 5.2 其他公司
 
-- 隐藏“选择简道云商品档案”。
-- Product No 变化时调用 `/v1/products/lookup`。
+- 隐藏原`选择商品`。
+- 在商品明细新增单行文本`FC查询零件号`，作为普通公司的唯一查询输入。
+- `FC查询零件号`变化时自动调用 `/v1/products/lookup`，不增加查询按钮。
+- 查询请求只传Product No；不传公司信息，FC不执行公司过滤。公司分流只由简道云字段显隐控制。
+- FC将 `data.product_no` 回填到原`Product No.`；原`Product No.`不再作为查询事件触发源。
 - `match_count=0`：提示未找到。
 - `match_count=1`：自动回填商品字段。
 - `match_count>1`：显示候选品牌预选框。
-- 用户选择候选品牌后，使用 Product No + 品牌再次查询。
+- 用户选择候选品牌后，使用`FC查询零件号` + 品牌再次查询。
 
 销售回填字段：
 
@@ -369,7 +388,7 @@ KEY idx_product_updated_at (updated_at)
 - 单位
 - 最小起订量
 
-前端应用查询结果前必须再次确认公司、当前 Product No 和当前候选品牌仍与请求发起时一致，防止迟到响应覆盖新选择。
+前端应用查询结果前必须再次确认当前`FC查询零件号`和当前候选品牌仍与请求发起时一致，防止迟到响应覆盖新输入。提交前还必须确认查询成功、唯一命中，且原`Product No.`等于已查询Product No。
 
 ## 6. FC 路由与环境变量
 

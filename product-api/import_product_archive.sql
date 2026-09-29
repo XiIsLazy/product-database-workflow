@@ -40,8 +40,8 @@ BEGIN
                  AND `d`.`is_active` = 1
            ), '一级、二级分类不在启用字典中', NULL),
         IF(NULLIF(TRIM(`raw_product_no`), '') IS NOT NULL AND
-           NOT REGEXP_LIKE(TRIM(`raw_product_no`), '^[0-9A-Z *-]{1,64}$', 'c'),
-           'Product No 格式不符合 ^[0-9A-Z *-]{1,64}$', NULL),
+           NOT REGEXP_LIKE(TRIM(`raw_product_no`), '^[0-9A-Z *().-]{1,64}$', 'c'),
+           'Product No 格式不符合 ^[0-9A-Z *().-]{1,64}$', NULL),
         IF(CHAR_LENGTH(TRIM(COALESCE(`raw_brand`, ''))) > 64, '品牌超过64字符', NULL),
         IF(CHAR_LENGTH(TRIM(COALESCE(`raw_company_code`, ''))) > 32, '公司编码超过32字符', NULL),
         IF(CHAR_LENGTH(TRIM(COALESCE(`raw_category_l1`, ''))) > 32, '一级分类超过32字符', NULL),
@@ -174,7 +174,9 @@ BEGIN
     -- 首次大批量导入采用临时快速方案：该字段不参与当前业务判断，统一写入0。
     -- 不在导入事务中聚合 Product No，也不重算既有记录；日常业务写入仍按件号重算。
     INSERT INTO `product_archive` (
-        `company_code`, `category_l1`, `category_l2`, `brand`, `product_no`, `replace_no`,
+        `company_code`, `category_l1`, `category_l2`, `brand`, `product_no`,
+        `product_no_compact`, `product_no_no_hyphen`, `product_no_reverse`, `product_no_inner`,
+        `replace_no`,
         `product_name_en`, `product_name_zh`, `minimum_order_qty`, `unit`, `equipment_model`,
         `equipment_serial_no`, `engine_model`, `sales_order_no`, `engine_serial_no`, `origin`,
         `remark`, `photo_ref`, `video_ref`, `length_mm`, `width_mm`, `height_mm`, `weight_kg`,
@@ -185,6 +187,17 @@ BEGIN
     SELECT
         NULLIF(TRIM(`s`.`raw_company_code`), ''), TRIM(`s`.`raw_category_l1`),
         TRIM(`s`.`raw_category_l2`), TRIM(`s`.`raw_brand`), TRIM(`s`.`raw_product_no`),
+        REPLACE(TRIM(`s`.`raw_product_no`), ' ', ''),
+        REPLACE(REPLACE(TRIM(`s`.`raw_product_no`), ' ', ''), '-', ''),
+        REVERSE(REPLACE(TRIM(`s`.`raw_product_no`), ' ', '')),
+        CASE
+          WHEN CHAR_LENGTH(REPLACE(TRIM(`s`.`raw_product_no`), ' ', '')) >= 2
+          THEN SUBSTRING(
+              REPLACE(TRIM(`s`.`raw_product_no`), ' ', ''), 2,
+              CHAR_LENGTH(REPLACE(TRIM(`s`.`raw_product_no`), ' ', '')) - 2
+          )
+          ELSE ''
+        END,
         NULLIF(TRIM(`s`.`raw_replace_no`), ''), NULLIF(TRIM(`s`.`raw_product_name_en`), ''),
         TRIM(`s`.`raw_product_name_zh`),
         CAST(NULLIF(TRIM(`s`.`raw_minimum_order_qty`), '') AS DECIMAL(18,4)), TRIM(`s`.`raw_unit`),
