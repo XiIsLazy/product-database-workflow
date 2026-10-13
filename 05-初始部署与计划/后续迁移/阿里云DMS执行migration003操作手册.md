@@ -3,7 +3,7 @@
 更新时间：2026-09-16  
 适用范围：已经存在正式`product_catalog.product_archive`的阿里云RDS MySQL 8.0。
 
-本手册只用于执行[`product-api/migration_003_product_lookup_search_keys.sql`](product-api/migration_003_product_lookup_search_keys.sql)。不要在既有正式库重新执行完整`schema.sql`。
+本手册只用于执行[`product-api/migration_003_product_lookup_search_keys.sql`](../../product-api/migration_003_product_lookup_search_keys.sql)。不要在既有正式库重新执行完整`schema.sql`。
 
 ## 一、执行结果
 
@@ -103,7 +103,7 @@ SHOW GRANTS;
 
 ## 五、整份执行脚本
 
-1. 打开[`product-api/migration_003_product_lookup_search_keys.sql`](product-api/migration_003_product_lookup_search_keys.sql)；
+1. 打开[`product-api/migration_003_product_lookup_search_keys.sql`](../../product-api/migration_003_product_lookup_search_keys.sql)；
 2. 复制文件全部内容；
 3. 粘贴到新的DMS SQL窗口；
 4. 不删除`DELIMITER $$`和`DELIMITER ;`；

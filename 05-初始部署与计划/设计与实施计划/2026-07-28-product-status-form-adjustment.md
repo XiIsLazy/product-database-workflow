@@ -56,7 +56,7 @@
 
 **Files:**
 - Modify: `product-api/README.md`
-- Modify: `docs/plans/2026-07-27-product-sync-design.md`
+- Modify: `05-初始部署与计划/设计与实施计划/2026-07-27-product-sync-design.md`
 - Regenerate: `product-api/product-api.zip`
 
 **Steps:**

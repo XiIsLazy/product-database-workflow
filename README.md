@@ -1,63 +1,74 @@
-# 商品档案云数据库与简道云工作流
+# 商品档案数据库与业务工作流
 
-本仓库保存正式商品档案的 MySQL 结构、阿里云 FC API、简道云五张维护表的字段映射模板，以及首次 DMS 导入和生产部署手册。
+本仓库维护商品档案主数据、阿里云 FC 查询与同步 API、简道云维护表和销售合同商品查询配置。根目录 README 是项目入口；详细操作按下方文档索引进入。
 
-## 当前状态
+## 当前状态（2026-09-29）
 
-正式版代码和 SQL 已在 `codex/production-product-archive` 分支完成，尚未连接或改动企业阿里云和简道云正式资源。
+- **商品档案云端主流程已上线**：企业 RDS、正式商品数据、FC 查询与维护 API、简道云五张维护表及五条 Webhook 已完成基础验收。生产环境状态基线见[上线剩余待办](04-历史版本/阶段记录/上线剩余待办.md)及[正式部署操作手册](05-初始部署与计划/部署手册/正式部署操作手册.md)。
+- **销售合同已正式完成切换**：这是用户于 2026-09-29 确认的最新状态。普通公司使用零件号批量查询；多品牌结果由用户选择候选品牌后，点击当前行的“确认品牌”完成精确查询。成都天成、重庆欧正及恒飞继续沿用“选择商品”方式；分流由简道云表单配置控制，FC 不按公司过滤。
+- **新旧方式并存**：销售合同保留旧“选择商品”路径作为指定公司的业务方式及回退路径。修改正式表单前先核对公司显隐、字段校验和流程流转校验。
+- **边界说明**：销售合同切换完成不代表商品档案 API 的所有后续优化均已部署。`migration_003`、新版 FC 及近似匹配能力是否已在生产启用，须以实际 RDS/FC 配置和验收记录为准，不以本地代码或计划文档推断。
+- **2026-09-30本地采购修复**：当前交付代码已按采购新注意事项补齐半角点号与括号支持，解决`ISC8.3-285`被旧格式校验拒绝的问题。测试已通过，正式FC尚未部署；见[修复与上线检查](02-当前版本/采购件号字符规则修复与上线检查.md)。
 
-- 正式表：`product_archive`；内部主键 `product_id`；业务唯一键 `(brand, product_no)`。
-- 同一 Product No 可以对应不同品牌；多品牌时销售查询先返回候选品牌，再按品牌精确查询。
-- 销售合同中，普通公司使用独立的`FC查询零件号`作为查询输入；字段变化时自动调用FC，并将结果回填到原`Product No.`及商品资料字段，不设置查询按钮，也不向FC传递公司过滤条件。
-- 销售查询先删除双方全部空白字符做精确匹配；精确未命中时按连字符及前后缀1～2位差异返回最多3个受控候选，候选不自动回填，品牌不参与过滤或排序。
-- 成都天成智为新能源有限公司和重庆恒飞医疗器械有限公司继续使用原`选择商品`；通过简道云字段显隐完成分流，不由FC判断公司。
-- 一个 FC Web 函数提供健康检查、两个查询接口和五个简道云 Webhook。
-- 五类批次每张申请 1～200 行，整批成功或整批回滚。
-- MySQL同时承担商品查询、事务写入、幂等事件和逐商品前后快照。
-- 日常停用为软删除；受控永久删除使用独立数据库账号。
-- 本地共发现 62 个测试，其中 53 个通过，9 个需要显式配置临时 MySQL 8 后才运行。
+## 系统结构
 
-## 正式接口
+```text
+简道云销售合同与维护表
+          │ HTTPS / Webhook
+          ▼
+      阿里云 FC API
+          │ VPC 内网
+          ▼
+      企业 RDS MySQL
+```
+
+`product_archive` 是商品档案事实来源。正式业务唯一键为 `(brand, product_no)`，同一零件号允许对应不同品牌。Product No 始终作为文本保存，必须保留前导零。
+
+## 接口一览
 
 | 功能 | 方法与路径 |
 |---|---|
 | 健康检查 | `GET /health` |
-| 销售查询（仅启用） | `POST /v1/products/lookup` |
-| 维护查询（启用和停用） | `POST /v1/products/maintenance-lookup` |
-| 新增组合查重（Product No+品牌） | `POST /v1/products/create-check` |
+| 销售商品查询 | `POST /v1/products/lookup` |
+| 批量销售查询 | `POST /v1/products/batch-lookup` |
+| 维护商品查询 | `POST /v1/products/maintenance-lookup` |
+| 新增组合查重 | `POST /v1/products/create-check` |
 | 批量新增 | `POST /v1/webhooks/jdy/products/batch-create` |
 | 批量修改日常资料 | `POST /v1/webhooks/jdy/products/batch-update` |
 | 批量维护状态 | `POST /v1/webhooks/jdy/products/batch-status` |
 | 批量修改低频字段 | `POST /v1/webhooks/jdy/products/batch-low-frequency` |
 | 受控永久删除 | `POST /v1/webhooks/jdy/products/batch-delete` |
 
-## 关键文件
+## 重要业务与安全约束
 
-- [`正式部署操作手册.md`](正式部署操作手册.md)：从 RDS 建库、账号授权、FC、简道云到验收和回退的实际操作顺序。
-- [`正式部署逐屏操作手册.md`](正式部署逐屏操作手册.md)：面向实际操作者的逐屏点击、填写值、预期结果和排错说明。
-- [`FC工作日定时弹性策略操作手册.md`](FC工作日定时弹性策略操作手册.md)：销售与采购查询在工作日预热、下班归零的 FC 弹性策略、验收和回退说明。
-- [`商品档案建表_MySQL8.sql`](商品档案建表_MySQL8.sql)：完整正式数据库结构副本。
-- [`product-api/schema.sql`](product-api/schema.sql)：企业空库应执行的正式建表脚本。
-- [`product-api/import_product_archive.sql`](product-api/import_product_archive.sql)：DMS 暂存数据校验和事务化转正式表。
-- [`product-api/migration_003_product_lookup_search_keys.sql`](product-api/migration_003_product_lookup_search_keys.sql)：既有数据库增加销售查询内部检索值和索引。
-- [`阿里云DMS执行migration003操作手册.md`](阿里云DMS执行migration003操作手册.md)：正式库通过DMS一键执行迁移、验收和失败处理。
-- [`4.3销售合同_测试_精确匹配配置手册.md`](4.3销售合同_测试_精确匹配配置手册.md)：测试表单仅启用精确查询时的字段、事件、显隐、校验和测试步骤。
-- [`docs/plans/2026-09-18-sales-contract-query-mode-switch-design.md`](docs/plans/2026-09-18-sales-contract-query-mode-switch-design.md)：正式销售合同新旧查询切换操作步骤，含两条前端事件的具体配置；本次不执行migration003或部署新版FC。
-- [`product-api/migration_002_product_archive_production.sql`](product-api/migration_002_product_archive_production.sql)：仅供保留旧测试库时参考，企业空库不执行。
-- [`product-api/app.py`](product-api/app.py)：FC 正式运行代码。
-- [`product-api/.env.example`](product-api/.env.example)：全部FC环境变量模板。
-- [`product-api/jdy_form_mappings.example.json`](product-api/jdy_form_mappings.example.json)：五张简道云表的字段映射模板。
-- [`product-api/README.md`](product-api/README.md)：接口、约束、本地测试和 FC 运行说明。
-- [`product-api/APP_PY_EXPLANATION.md`](product-api/APP_PY_EXPLANATION.md)：程序处理流程和简道云配置说明。
-- [`docs/plans/2026-08-10-enterprise-production-deployment.md`](docs/plans/2026-08-10-enterprise-production-deployment.md)：冻结的正式设计及实施基线。
-- [`docs/plans/2026-08-11-production-deployment-dependency-order.md`](docs/plans/2026-08-11-production-deployment-dependency-order.md)：从未初始化RDS开始，按不可颠倒依赖关系执行的逐阶段清单。
+- 销售查询只返回启用商品；维护查询可查询启用和停用商品。
+- 简道云每张申请单最多 200 行；批量写入必须整批成功或整批回滚。
+- Webhook 通过签名、时间戳和 `X-JDY-DeliverId` 防止伪造和重复处理。
+- 日常停用是软删除；永久删除须经独立流程、完整审计并使用专用数据库账号。
+- SQL 使用参数化查询；日志、文档和 Git 中不得包含真实密码、Token、API Key、Webhook Secret 或 `.env`。
+- 数据库迁移、FC 流量切换和正式简道云配置必须遵循备份、测试、验收和回退顺序。
 
-原始 Excel、CSV、重复明细、部署 ZIP、`.env` 和缓存均不进入 Git。
+## 文件导航（2026-09-30整理）
+
+| 分组 | 入口 | 内容 |
+|---|---|---|
+| 01 项目说明 | [项目整体说明](01-项目说明/项目整体说明.md) | 业务目标、系统组成、上线范围、版本边界及接手说明 |
+| 02 当前版本 | [当前版本资料](02-当前版本/README.md) | 批量查询代码快照、插件代码、正式销售合同配置 |
+| 03 使用手册 | [按角色找手册](03-使用手册/README.md) | 销售、采购、商品维护、运维和测试验收 |
+| 04 历史版本 | [历史资料](04-历史版本/README.md) | 已被替代的查询方案、早期测试与阶段记录 |
+| 05 初始部署与计划 | [部署与计划](05-初始部署与计划/README.md) | 初始部署、各阶段设计、数据库脚本入口及后续迁移 |
+
+开发代码、依赖、SQL与测试仍在[product-api](product-api/README.md)。当前批量查询交付快照集中在[当前版本FC代码](02-当前版本/FC代码/app.py)，与包含后续检索优化的开发代码分开存放。
+
+根目录[商品档案建表脚本](商品档案建表_MySQL8.sql)保留原路径，以兼容已有测试。独立的零件号转换Skill继续位于`delivery/sales-part-number-converter/`。本地“导出文件”和忽略的生成物未参与本次移动。
+
+原文件名与新位置的对应关系见[文件整理对照表](01-项目说明/文件整理对照表.md)。
 
 ## 本地验证
 
+在 `product-api` 目录运行：
+
 ```bash
-cd product-api
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -65,15 +76,8 @@ python -m py_compile app.py
 python -m unittest discover -s tests -v
 ```
 
-可选 MySQL 集成测试会创建并删除随机测试数据库，只有明确设置 `MYSQL_TEST_ALLOW_CREATE_DROP=YES` 以及 `MYSQL_TEST_*` 测试连接变量时才运行。禁止对生产账号启用。
+需要隔离的 MySQL 8 测试库时，按 `product-api/README.md` 中的说明显式配置测试权限和连接参数。禁止对生产数据库运行会创建或删除测试库的集成测试。
 
-## 接下来由实施人员完成
+## Git 与敏感文件
 
-1. 在隔离的 MySQL 8 测试库执行 `product-api/schema.sql` 和全部集成测试。
-2. 在企业 RDS 空库建表，创建只读、普通写入、永久删除三个最小权限账号。
-3. 在简道云重建五张表，记录真实字段 ID、Entry ID 和各自 Webhook Secret。
-4. 把数据库和密钥值录入FC环境变量，把简道云字段ID填入映射JSON文件，部署一个Web函数并通过VPC接通RDS。
-5. 依次完成健康检查、单条、50 行、200 行、幂等和回退验收。
-6. 清洗数据先导入暂存表，校验为零错误后再转入正式表，最后切换销售合同查询。
-
-每一步的页面入口、SQL、检查项和停止条件均写在 [`正式部署操作手册.md`](正式部署操作手册.md)。
+当前项目工作分支为 `codex/production-product-archive`。不要将原始 Excel/CSV、导出报告、部署 ZIP、缓存、本地数据库、正式字段映射或任何凭据提交到 Git。项目状态文档中的“已完成”仍应与当前云端配置和验收记录交叉核对。

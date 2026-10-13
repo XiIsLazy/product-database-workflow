@@ -22,7 +22,7 @@
 
 - Modify: `product-api/app.py`
 - Modify: `product-api/tests/test_app.py`
-- Create: `delivery/product-api-batch-lookup-pre-migration003/app.py`
+- Create: `02-当前版本/FC代码/app.py`
 
 - [x] 新增 `POST /v1/products/batch-lookup`，保留 `POST /v1/products/lookup`。
 - [x] 支持最多 200 行和可选的同位品牌数组。

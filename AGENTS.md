@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件供 Codex 和其他开发代理接手项目时使用。开始修改前，先阅读根目录 [`README.md`](README.md)、[`product-api/README.md`](product-api/README.md) 和正式部署计划 [`docs/plans/2026-08-10-enterprise-production-deployment.md`](docs/plans/2026-08-10-enterprise-production-deployment.md)。
+本文件供 Codex 和其他开发代理接手项目时使用。开始修改前，先阅读根目录 [`README.md`](README.md)、[`product-api/README.md`](product-api/README.md) 和正式部署计划 [`05-初始部署与计划/设计与实施计划/2026-08-10-enterprise-production-deployment.md`](05-初始部署与计划/设计与实施计划/2026-08-10-enterprise-production-deployment.md)。
 
 ## 项目目标
 
@@ -55,9 +55,15 @@
 - `product-api/migration_002_product_archive_production.sql`：旧测试表到正式表的受控参考迁移。
 - `product-api/import_product_archive.sql`：DMS 暂存数据校验和原子转正式表。
 - `商品档案建表_MySQL8.sql`：与 `product-api/schema.sql` 对齐的正式完整结构。
-- `docs/plans/`：历史设计和实施计划，不代表生产环境已经完成。
-- `docs/plans/2026-08-10-enterprise-production-deployment.md`：正式生产实施基线。
-- `正式部署操作手册.md`：面向实施人员的逐步生产操作、验收和回退清单。
+- `01-项目说明/`：项目整体说明与接手入口。
+- `02-当前版本/`：当前批量查询快照、插件代码及正式销售合同配置。
+- `03-使用手册/`：销售、采购、商品维护、运维及测试验收资料。
+- `04-历史版本/`：旧查询方案和阶段记录，不作为当前生产配置依据。
+- `05-初始部署与计划/设计与实施计划/`：历史设计和实施计划，不代表生产环境已经完成。
+- `05-初始部署与计划/设计与实施计划/2026-08-10-enterprise-production-deployment.md`：正式生产实施基线。
+- `05-初始部署与计划/部署手册/正式部署操作手册.md`：面向实施人员的逐步生产操作、验收和回退清单。
+
+2026-09-30目录整理后，先读`01-项目说明/项目整体说明.md`了解最新业务范围。旧阶段中的部署待办应与用户确认和云端状态交叉核对；`product-api/app.py`包含后续优化，当前不依赖migration003的批量查询代码快照位于`02-当前版本/FC代码/app.py`。
 
 ## 启动与验证
 
