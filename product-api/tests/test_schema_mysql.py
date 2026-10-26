@@ -138,12 +138,14 @@ class MySQLProductionSchemaTests(unittest.TestCase):
 
     def test_lookup_key_triggers_override_incorrect_internal_values(self):
         with self.connection.cursor() as cursor:
+            # Wrong values must still be valid ASCII so charset conversion does
+            # not reject the row before the BEFORE INSERT trigger can fix them.
             cursor.execute(
                 f"INSERT INTO `{self.database}`.`product_archive` "
                 "(`category_l1`,`category_l2`,`brand`,`product_no`,`product_no_compact`,"
                 "`product_no_no_hyphen`,`product_no_reverse`,`product_no_inner`,"
                 "`product_name_zh`,`unit`) VALUES "
-                "('零件','其他','触发器测试','S 108-B','错误','错误','错误','错误','测试商品','件')"
+                "('零件','其他','触发器测试','S 108-B','WRONG','WRONG','WRONG','WRONG','测试商品','件')"
             )
             cursor.execute(
                 f"SELECT `product_no_compact`,`product_no_no_hyphen`,"
