@@ -166,7 +166,7 @@ python -m unittest discover -s tests -v
 - [ ] 业务不变量未被破坏：`(brand, product_no)` 唯一、前导零保留、批次整批回滚、投递幂等、销售只查 `active`
 - [ ] 已写明部署顺序与回退点，未把「合并」当成「已上线」
 
-完整模板、拆分细则与常见错误见 [开发流程与 PR 规范](docs/开发流程与PR规范.md)。
+完整模板、拆分细则与常见错误见 [开发流程与 PR 规范](docs/开发流程与PR规范.md)。在 GitHub 新建 PR 时会自动加载 [PR 模板](.github/pull_request_template.md)。
 
 ## Git 与敏感文件
 
